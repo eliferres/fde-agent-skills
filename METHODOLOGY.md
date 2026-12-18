@@ -64,7 +64,7 @@ No session approves its own merge:
 1. Mechanical CI walls run first (SQL AST migration classification and undo round-trip schema diff, type checking, linting, unit tests, visual baselines, secret scanning).
 2. Every non-trivial change runs real end-to-end verification before a fresh, read-only reviewer inspects the output first and the diff second.
 3. The reviewer emits an evidence-only verdict (`SHIP`, `FIX THEN SHIP`, or `STOP`) citing exact `file:line` proof or live command output, capped at two rounds.
-4. Both static gates and reviewer prompts are benchmarked periodically against planted-fault and clean-control suites to catch silent regressions in enforcement.
+4. Both static gates and reviewer prompts are benchmarked periodically against planted-fault test suites alongside clean control pull requests to measure both recall and false alarms.
 
 See [`skills/fresh-read-only-reviewer/SKILL.md`](skills/fresh-read-only-reviewer/SKILL.md) and [`agents/reviewer.md`](agents/reviewer.md).
 
