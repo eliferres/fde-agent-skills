@@ -5,10 +5,13 @@ from __future__ import annotations
 import fcntl
 import os
 import re
+import sqlite3
 import unittest
 from typing import Any
 
 from helpers import FolderTest, skill_text
+
+Rows = list[tuple[Any, ...]]
 
 
 class TestAdvisoryLock(FolderTest):
@@ -72,6 +75,57 @@ class TestRedaction(unittest.TestCase):
         for text in ("disk-full", "1,250 rows", "highs_and_lows", "weighs_approximately_10"):
             with self.subTest(text):
                 self.assertNotRegex(text, self.pattern)
+
+
+class TestDailyScan(unittest.TestCase):
+    """The two queries of the idempotent-external-writes skill."""
+
+    def scan(self, writes: Rows, records: Rows) -> tuple[Rows, Rows]:
+        """List the keys without exactly one record, and the records with two keys.
+
+        A write is a key and the record it was confirmed with; a record is an id and a reference.
+        """
+        blocks = re.findall(
+            r"```sql\n(.*?)```", skill_text("idempotent-external-writes"), re.DOTALL
+        )
+        (keys, twice, _) = blocks[1].split(";")
+        store = sqlite3.connect(":memory:")
+        self.addCleanup(store.close)
+        store.executescript(
+            "CREATE TABLE remote_records (external_id, reference);"
+            "CREATE TABLE external_writes (idempotency_key, external_id, target_system, step_name,"
+            " status DEFAULT 'confirmed')"
+        )
+        store.executemany("INSERT INTO remote_records VALUES (?, ?)", records)
+        store.executemany(
+            "INSERT INTO external_writes VALUES (?, ?, 'books', 'create', 'confirmed')", writes
+        )
+        return store.execute(keys).fetchall(), store.execute(twice).fetchall()
+
+    def test_what_is_listed(self) -> None:
+        ours, by_hand = ("1", "SO-1"), ("9", None)
+        for day, writes, records, keys, twice in (
+            ("a clean day", [("SO-1", "1")], [ours], [], []),
+            ("a lost write", [("SO-1", "1")], [], [("SO-1", 0)], []),
+            ("a duplicate", [("SO-1", "1")], [ours, ("2", "SO-1")], [("SO-1", 2)], []),
+            ("a record made by hand", [("SO-1", "9")], [by_hand], [], []),
+            (
+                "one made by hand for two keys",
+                [("SO-1", "9"), ("SO-2", "9")],
+                [by_hand],
+                [],
+                [("books", "create", "9", 2)],
+            ),
+            (
+                "a key confirmed with the record of another",
+                [("SO-1", "1"), ("SO-2", "1")],
+                [ours],
+                [("SO-2", 0)],
+                [("books", "create", "1", 2)],
+            ),
+        ):
+            with self.subTest(day):
+                self.assertEqual(self.scan(writes, records), (keys, twice))
 
 
 if __name__ == "__main__":
