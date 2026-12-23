@@ -31,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A code block that opens next to a list marker, or code between three backticks at the start of a line, no longer hides the rest of a document from the checks. A `~~~` block is read as code.
 - A link with a title, a space written as `%20`, angle brackets or a `tel:` address is no longer reported as broken, and neither is a link that is shown as code.
 - Folded descriptions and lists inside `metadata` are accepted, and a frontmatter finding names the line it is about.
-- The installer refuses an empty `--dest`, which used to install into the home folder. It works with an exported `CDPATH`, and it no longer reports success when it finds no skills.
+- The installer refuses an empty `--dest`, which used to install into the home folder. It works with an exported `CDPATH` and through a link to the script, and it no longer reports success when it finds no skills.
 - The installer does not install a checkout over itself, and two installers at the same time leave no links inside the checkout.
 - `switch_gate.py` reads a switch as off when its limit or its number of live runs is no number. A number of live runs that somebody changed to a text used to lift the first-run limit.
 - `switch_gate.py` still counts a verified write when its store fails right after it.
