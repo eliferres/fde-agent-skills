@@ -13,12 +13,13 @@ from __future__ import annotations
 
 import argparse
 import ast
+import itertools
 import json
 import os
 import posixpath
 import re
 import sys
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import unquote
@@ -44,29 +45,50 @@ FILLER_RE = re.compile(
     re.IGNORECASE,
 )
 SECRET_RE = re.compile(
-    r"sk-ant-[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|"
-    r"AKIA[0-9A-Z]{16}|xox[bap]-[0-9A-Za-z-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----"
+    r"sk-(?:ant|proj)-[A-Za-z0-9_-]{10,}|gh[oprsu]_[A-Za-z0-9]{20,}|"
+    r"github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[bap]-[0-9A-Za-z-]{10,}|"
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----"
 )
 
-FENCE_RE = re.compile(r"\s*(?P<marker>`{3,}|~{3,})(?P<language>[^`]*)")
-CODE_SPAN_RE = re.compile(r"`[^`]*`")
-LINK_RE = re.compile(r"""\]\(\s*(?P<target><[^>]*>|[^)]*?)(?:\s+["'][^)]*)?\s*\)""")
-WEB_ADDRESS_RE = re.compile(r"[a-z][a-z0-9+.-]*:|//", re.IGNORECASE)
+# A code block can open next to the marker of a list item, and it closes on a line of its own.
+FENCE_RE = re.compile(
+    r"\s*(?P<item>(?:[-*+]|\d+[.)])\s+)*(?P<marker>`{3,}|~{3,})(?P<language>[^`]*)"
+)
+# Code in a sentence runs from some backticks to the next run of as many, in the same paragraph,
+# list item or table row. A backslash takes the meaning from the backtick after it.
+CODE_SPAN_RE = re.compile(
+    r"(?<![\\`])(`+)(?!`)(?:(?!\n\s*(?:\n|[#>|]|[-*+]\s|\d+[.)]\s)).)+?(?<!`)\1(?!`)", re.DOTALL
+)
+LINK_RE = re.compile(r"\]\((\s*<[^>]*>[^)]*|[^)]*)\)")
+LINK_TITLE_RE = re.compile(r"""\s["'].*""")
+WEB_ADDRESS_RE = re.compile(r"(?:https?|mailto|tel):|//", re.IGNORECASE)
 
 FRONTMATTER_RE = re.compile(r"---[ \t]*\n(.*?)^---[ \t]*$", re.DOTALL | re.MULTILINE)
-# One `key: value` line. The value is in double quotes, in single quotes or in none, and a comment
-# may follow it. Without quotes, YAML refuses a value that holds ": ", which would open another
-# field, and one that starts with a character YAML has another use for.
+# Text without quotes. YAML refuses ": " in it, which would open another field, and " #" ends it.
+PLAIN = r"(?:(?!:(?:[ ]|$)|[ ]\#)[^\t])*"
+# What a backslash can stand in front of in double quotes.
+ESCAPE = r'\\(?:["\\/ 0abefnrtvLNP_]|x[\da-fA-F]{2}|u[\da-fA-F]{4}|U[\da-fA-F]{8})'
+# One `key: value` line, with a group for each way to write the value. A comment may follow it.
+# Text without quotes cannot start with a character that YAML has another use for.
 FIELD_RE = re.compile(
-    r"""([\w-]+):
-    (?:\s+(?:
-        "((?:[^"\\]|\\.)*)"
-      | '((?:[^']|'')*)'
-      | ([\[{].*[\]}] | [^\s"'`@%,&*!\[\]{}\#] (?:(?!:(?:\s|$)|\s\#).)*)
-    ))?
-    (?:\s+\#.*)?\s*""",
+    rf"""(?P<key>[\w-]+)[ ]*:
+    (?:[ ]+(?:
+        "(?P<double>(?:[^"\\]|{ESCAPE})*)"
+      | '(?P<single>(?:[^']|'')*)'
+      | (?P<brackets>[\[{{].*[\]}}])
+      | [|>][-+1-9]*(?P<block>)
+      | (?P<plain>(?![-?:](?:[ ]|$))[^\s"'`@%,&*!\[\]{{}}\#|>]{PLAIN})
+    )|(?P<nested>))
+    (?:[ ]+\#.*)?[ ]*""",
     re.VERBOSE,
 )
+NESTED_RE = re.compile(r"[ ]+(?:-|[\w-]+[ ]*:)(?:[ ].*)?")
+# What an indented line below a value can hold, by the way the value is written.
+BELOW = {
+    "plain": re.compile(rf"[ ]+(?![\s\#]){PLAIN}"),
+    "block": re.compile(r"[ ].*"),
+    "nested": re.compile(r"[ ].*"),
+}
 
 
 class Finding(NamedTuple):
@@ -79,11 +101,12 @@ class Finding(NamedTuple):
 
 
 class Line(NamedTuple):
-    """One line of a Markdown file, and whether it belongs to a fenced code block."""
+    """One line of a Markdown file, as it is written and as prose, which holds no code."""
 
     number: int
     text: str
     in_code: bool
+    prose: str
 
 
 class Document(NamedTuple):
@@ -103,13 +126,19 @@ class Link(NamedTuple):
 
 
 class Field(NamedTuple):
-    """One frontmatter value, and the line its key is on."""
+    """One frontmatter field: how its value is written, the value, and the line of its key."""
 
+    kind: str
     value: str
     line: int
 
+    @property
+    def text(self) -> str:
+        """Return the value when it is a text, and nothing for a list or for nested fields."""
+        return "" if self.kind in {"brackets", "nested"} else self.value
 
-NO_FIELD = Field("", 1)
+
+NO_FIELD = Field("missing", "", 1)
 
 
 class Report(NamedTuple):
@@ -148,6 +177,7 @@ def validate_repo(root: Path) -> Report:
     agents = sorted(root.glob("agents/*.md"))
     examples = sorted(root.glob("skills/*/examples/*.py"))
     documents = [root / name for name in DOCUMENTS if (root / name).is_file()]
+    shipped = sorted([*root.glob("agents/**/*"), *root.glob("skills/**/*")])
     entries = [path.relative_to(root).as_posix() for path in (*skills, *agents)]
 
     findings: list[Finding] = []
@@ -157,6 +187,8 @@ def validate_repo(root: Path) -> Report:
         findings += check_markdown(root, path, entries)
     for path in examples:
         findings += check_example(root, path)
+    for path in (*documents, *filter(Path.is_file, shipped)):
+        findings += check_secrets(root, path)
     return Report(str(root), len(skills), len(agents), len(examples), findings)
 
 
@@ -170,68 +202,82 @@ def check_markdown(root: Path, path: Path, entries: Iterable[str]) -> Iterator[F
         yield Finding("not-utf-8", name, line, "is not UTF-8 text")
         return
     document = Document(name, text, list(markdown_lines(text)))
-    if name.startswith("skills/"):
-        yield from check_skill(document)
-    elif name.startswith("agents/"):
-        yield from check_agent(document)
-    elif name == "README.md":
+    if name == "README.md":
         yield from check_index(document, entries)
-    yield from check_secrets(name, text)
+    elif name not in DOCUMENTS:
+        yield from check_entry(document)
     yield from check_prose(document)
     yield from check_links(root, document)
 
 
 def markdown_lines(text: str) -> Iterator[Line]:
-    """Yield the lines of a Markdown text, telling fenced code from prose."""
+    """Yield the lines of a Markdown text, telling code from prose."""
+    lines = text.splitlines()
+    in_code = list(in_code_block(lines))
+    outside = "\n".join("" if code else line for line, code in zip(lines, in_code))
+    prose = CODE_SPAN_RE.sub(lambda span: "\n" * span[0].count("\n"), outside).split("\n")
+    return map(Line, itertools.count(1), lines, in_code, prose)
+
+
+def in_code_block(lines: Iterable[str]) -> Iterator[bool]:
+    """Say of each line whether it belongs to a fenced code block."""
     opened_by = ""
-    for number, line in enumerate(text.splitlines(), 1):
+    for line in lines:
         fence = FENCE_RE.fullmatch(line)
-        yield Line(number, line, in_code=bool(opened_by or fence))
-        if fence and not opened_by:
+        yield bool(opened_by or fence)
+        if not fence:
+            continue
+        alone = not fence["item"] and not fence["language"].strip()
+        if not opened_by:
             opened_by = fence["marker"]
-        elif fence and fence["marker"].startswith(opened_by) and not fence["language"].strip():
+        elif alone and fence["marker"].startswith(opened_by):
             opened_by = ""
 
 
-def check_skill(document: Document) -> Iterator[Finding]:
+def check_entry(document: Document) -> Iterator[Finding]:
+    """Check the frontmatter of a skill or an agent, and what that kind of file has to hold."""
+    fields, broken_line = parse_frontmatter(document.text)
+    if broken_line:
+        message = "missing or malformed YAML frontmatter"
+        yield Finding("frontmatter-invalid", document.path, broken_line, message)
+    elif document.path.startswith("skills/"):
+        yield from check_skill(document, fields)
+    else:
+        yield from check_agent(document, fields)
+
+
+def check_skill(document: Document, fields: Mapping[str, Field]) -> Iterator[Finding]:
     """Check a skill's name, description and sections."""
-    fields = parse_frontmatter(document.text)
-    if fields is None:
-        yield malformed_frontmatter(document)
-        return
     name = fields.get("name", NO_FIELD)
     description = fields.get("description", NO_FIELD)
     folder = document.path.split("/")[1]
-    if not SLUG_RE.fullmatch(name.value):
-        message = f"invalid skill name '{name.value}'; expected lowercase kebab-case"
+    if not SLUG_RE.fullmatch(name.text):
+        message = f"invalid skill name '{name.text}'; expected lowercase kebab-case"
         yield Finding("skill-name-format", document.path, name.line, message)
-    if name.value != folder:
-        message = f"frontmatter name '{name.value}' does not match folder '{folder}'"
+    if name.text != folder:
+        message = f"frontmatter name '{name.text}' does not match folder '{folder}'"
         yield Finding("skill-name-mismatch", document.path, name.line, message)
-    if len(description.value) < 25:
+    if len(description.text) < 25:
         message = "description must clearly state when the skill applies (at least 25 chars)"
         yield Finding("skill-description-short", document.path, description.line, message)
-    prose = {line.text.rstrip() for line in document.lines if not line.in_code}
+    body = FRONTMATTER_RE.sub("", document.text, count=1)
+    written = {line.text.rstrip() for line in markdown_lines(body) if not line.in_code}
     for heading in REQUIRED_SECTIONS:
-        if heading not in prose:
+        if heading not in written:
             message = f"missing required section '{heading}'"
             yield Finding("skill-section-missing", document.path, 1, message)
 
 
-def check_agent(document: Document) -> Iterator[Finding]:
+def check_agent(document: Document, fields: Mapping[str, Field]) -> Iterator[Finding]:
     """Check a subagent's name, description and tools."""
-    fields = parse_frontmatter(document.text)
-    if fields is None:
-        yield malformed_frontmatter(document)
-        return
     name = fields.get("name", NO_FIELD)
     description = fields.get("description", NO_FIELD)
     tools = fields.get("tools", NO_FIELD)
     stem = posixpath.basename(document.path)[: -len(".md")]
-    if name.value != stem or not SLUG_RE.fullmatch(name.value):
-        message = f"agent frontmatter name '{name.value}' must match filename stem '{stem}'"
+    if name.text != stem or not SLUG_RE.fullmatch(name.text):
+        message = f"agent frontmatter name '{name.text}' must match filename stem '{stem}'"
         yield Finding("agent-name-mismatch", document.path, name.line, message)
-    if len(description.value) < 20:
+    if len(description.text) < 20:
         message = "agent description must be at least 20 chars"
         yield Finding("agent-description-short", document.path, description.line, message)
     if not tools.value:
@@ -239,35 +285,37 @@ def check_agent(document: Document) -> Iterator[Finding]:
         yield Finding("agent-tools-missing", document.path, tools.line, message)
 
 
-def parse_frontmatter(text: str) -> dict[str, Field] | None:
-    """Read the `key: value` fields that a file opens with, or None when they are not plain YAML.
+def parse_frontmatter(text: str) -> tuple[dict[str, Field], int]:
+    """Read the `key: value` fields that a file opens with.
 
-    An indented line belongs to the field above it, as in a folded or a nested value. A value in
-    quotes has to end on the line it starts on.
+    The number is that of the first line that YAML would refuse, or 0. A value in quotes or in
+    brackets has to end on the line it starts on, and what a nested field holds is not checked.
     """
     block = FRONTMATTER_RE.match(text)
     if not block:
-        return None
+        return {}, 1
     fields: dict[str, Field] = {}
     key = ""
     for number, line in enumerate(block[1].splitlines(), 2):
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
         if match := FIELD_RE.fullmatch(line):
-            key, *value = match.groups("")  # one group for each way to quote, and one matched
-            fields[key] = Field("".join(value).strip(), number)
-        elif line[:1].isspace() and key:
-            above = fields[key]
-            fields[key] = above._replace(value=f"{above.value} {line.strip()}".lstrip("|>+- "))
-        else:
-            return None
-    return fields
+            key, kind = match["key"], str(match.lastgroup)
+            fields[key] = Field(kind, match[kind].strip(), number)
+        elif line.strip() and not line.lstrip().startswith("#"):
+            longer = add_line(fields.get(key, NO_FIELD), line)
+            if longer is None:
+                return fields, number
+            fields[key] = longer
+    return fields, 0
 
 
-def malformed_frontmatter(document: Document) -> Finding:
-    """Say that a file does not open with fields that can be read."""
-    message = "missing or malformed YAML frontmatter"
-    return Finding("frontmatter-invalid", document.path, 1, message)
+def add_line(field: Field, line: str) -> Field | None:
+    """Add an indented line to the field above it, or return None when it cannot stand there."""
+    kind = field.kind
+    if kind == "nested" and not field.value and not NESTED_RE.fullmatch(line):
+        kind = "plain"  # a text can start on the line below its key
+    if kind not in BELOW or not BELOW[kind].fullmatch(line):
+        return None
+    return Field(kind, f"{field.value} {line.strip()}".strip(), field.line)
 
 
 def check_index(readme: Document, entries: Iterable[str]) -> Iterator[Finding]:
@@ -279,12 +327,14 @@ def check_index(readme: Document, entries: Iterable[str]) -> Iterator[Finding]:
             yield Finding("readme-entry-missing", readme.path, 0, message)
 
 
-def check_secrets(path: str, text: str) -> Iterator[Finding]:
-    """Find tokens and private keys on every line, code or not."""
+def check_secrets(root: Path, path: Path) -> Iterator[Finding]:
+    """Find tokens and private keys on every line of a file, whatever its type."""
+    name = path.relative_to(root).as_posix()
+    text = path.read_bytes().decode("utf-8", errors="replace")
     for number, line in enumerate(text.splitlines(), 1):
         if secret := SECRET_RE.search(line):
             message = f"secret-like token matched ({secret[0][:12]}...)"
-            yield Finding("secret-pattern", path, number, message)
+            yield Finding("secret-pattern", name, number, message)
 
 
 def check_prose(document: Document) -> Iterator[Finding]:
@@ -295,7 +345,7 @@ def check_prose(document: Document) -> Iterator[Finding]:
         if DASH_RE.search(line.text):
             message = "contains an em or en dash; use plain punctuation"
             yield Finding("no-em-en-dash", document.path, line.number, message)
-        if filler := FILLER_RE.search(CODE_SPAN_RE.sub("", line.text)):
+        if filler := FILLER_RE.search(line.prose):
             message = f"contains banned filler word '{filler[0]}'"
             yield Finding("banned-filler", document.path, line.number, message)
 
@@ -316,25 +366,21 @@ def local_links(document: Document) -> Iterator[Link]:
     """Yield the links to files, leaving out web addresses, anchors and anything shown as code."""
     folder = posixpath.dirname(document.path)
     for line in document.lines:
-        if line.in_code:
-            continue
-        for match in LINK_RE.finditer(CODE_SPAN_RE.sub("", line.text)):
-            target = match["target"].strip("<>")
+        for match in LINK_RE.finditer(line.prose):
+            target = LINK_TITLE_RE.sub("", match[1]).strip().strip("<>")
             path = unquote(target.split("#", 1)[0])
             if path and not WEB_ADDRESS_RE.match(target):
                 yield Link(line.number, target, posixpath.normpath(posixpath.join(folder, path)))
 
 
 def check_example(root: Path, path: Path) -> Iterator[Finding]:
-    """Check that a reference example is valid Python and holds no secret."""
+    """Check that a reference example is valid Python."""
     name = path.relative_to(root).as_posix()
-    source = path.read_bytes()
     try:
-        ast.parse(source, filename=name)
+        ast.parse(path.read_bytes(), filename=name)
     except (SyntaxError, ValueError) as error:  # ValueError: a NUL byte, on older Pythons
         message = f"reference example does not parse: {type(error).__name__}"
         yield Finding("example-syntax", name, getattr(error, "lineno", None) or 0, message)
-    yield from check_secrets(name, source.decode("utf-8", errors="replace"))
 
 
 def build_parser() -> argparse.ArgumentParser:

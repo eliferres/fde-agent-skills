@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import time
 import unittest
 
 from helpers import ROOT, FolderTest, run_program, validate
@@ -61,36 +62,49 @@ class TestFrontmatter(RepositoryTest):
             f"'{DESCRIPTION}'",
             DESCRIPTION,
             f'"{DESCRIPTION}: with a colon"  # and a comment',
-            r'"Use when a \"quoted\" word is in the text."',
+            r'"Use when a \"quoted\" word, a \x74ab or \u00e9 is in the text."',
             "'Use when it''s in single quotes, with a colon: here.'",
             f">\n  {DESCRIPTION}\n  It goes on: here.",
-            f"{DESCRIPTION}\n  It goes on here.",
+            f"{DESCRIPTION}\n  It goes on here.\n\n  And here.",
+            f"\n  {DESCRIPTION}\n  It goes on here.",
         ):
             with self.subTest(description):
                 self.assertEqual(self.fields(f"name: demo-skill\ndescription: {description}"), [])
 
     def test_a_nested_field_is_not_one_of_the_skill(self) -> None:
-        nested = f"name: demo-skill\nmetadata:\n  name: other\ndescription: {DESCRIPTION}"
-        self.assertEqual(self.fields(nested), [])
+        for nested in ("name: other", "notes: >\n    Any text: this one too.\n  tags:\n    - one"):
+            fields = f"name: demo-skill\nmetadata:\n  {nested}\ndescription: {DESCRIPTION}"
+            self.assertEqual(self.fields(fields), [])
 
     def test_comments_and_blank_lines_are_left_out(self) -> None:
-        fields = f"# a comment\n\nname: demo-skill  # the folder\n  \ndescription: {DESCRIPTION}"
+        fields = f"# a comment\n\nname : demo-skill  # the folder\n  \ndescription: {DESCRIPTION}"
         self.assertEqual(self.fields(fields), [])
 
-    def test_what_yaml_cannot_read_is_malformed(self) -> None:
-        malformed = [("frontmatter-invalid", SKILL, 1)]
-        for fields in (
-            "name: demo-skill\ndescription: Use when testing: the validator on a fixture.",
-            f"name:demo-skill\ndescription: {DESCRIPTION}",
-            f'name: demo-skill\ndescription: "{DESCRIPTION}',
-            f"name: demo-skill\ndescription: `code` {DESCRIPTION}",
-            f"name: demo-skill\ndescription: *{DESCRIPTION}*",
-            f"name: demo-skill\ndescription: {DESCRIPTION}\ntools: [Read, Grep",
-            f"name: demo-skill\ndescription: {DESCRIPTION}\n- a list item",
-            f"  indented text\nname: demo-skill\ndescription: {DESCRIPTION}",
+    def test_what_yaml_cannot_read_is_malformed_on_that_line(self) -> None:
+        for description, line in (
+            ("Use when testing: the validator on a fixture.", 3),
+            (f'"{DESCRIPTION}', 3),
+            (r'"Use when a name matches \d+ on a small fixture."', 3),
+            (f"`code` {DESCRIPTION}", 3),
+            (f"*{DESCRIPTION}*", 3),
+            (f"- {DESCRIPTION}", 3),
+            (f"> {DESCRIPTION}", 3),
+            (f"\t{DESCRIPTION}", 3),
+            (f"{DESCRIPTION}\tMore.", 3),
+            (f"{DESCRIPTION}\n- a list item", 4),
+            (f'"{DESCRIPTION}"\n  More text.', 4),
+            (f"[Read]\n  {DESCRIPTION}", 4),
+            (f"{DESCRIPTION}\n  It goes on: here.", 4),
+            (f"\n  {DESCRIPTION}\n  It goes on here:", 5),
+            (f">\n\t{DESCRIPTION}", 4),
+            (f"{DESCRIPTION}\ntools: [Read, Grep", 4),
         ):
-            with self.subTest(fields):
-                self.assertEqual(self.fields(fields), malformed)
+            with self.subTest(description):
+                fields = f"name: demo-skill\ndescription: {description}"
+                self.assertEqual(self.fields(fields), [("frontmatter-invalid", SKILL, line)])
+        for start in ("name:demo-skill", "  indented text"):
+            fields = f"{start}\ndescription: {DESCRIPTION}"
+            self.assertEqual(self.fields(fields), [("frontmatter-invalid", SKILL, 2)])
 
     def test_a_file_without_frontmatter_is_malformed(self) -> None:
         for text in (SECTIONS, "", "---\nname: demo-skill\n", f"\n{GOOD_SKILL}"):
@@ -131,11 +145,20 @@ class TestSkill(RepositoryTest):
             self.assertEqual(self.fields(fields + "x" * 24), short)
             self.assertEqual(self.fields(fields + "x" * 25), [])
 
+    def test_a_list_or_a_nested_field_is_no_text(self) -> None:
+        for value in (f"\n  - {DESCRIPTION}", f"\n  when: {DESCRIPTION}", f"[{DESCRIPTION}]"):
+            fields = f"name: demo-skill\ndescription: {value}"
+            self.assertEqual(self.fields(fields), [("skill-description-short", SKILL, 3)])
+        fields = f"name:\n  - demo-skill\ndescription: {DESCRIPTION}"
+        wrong = [("skill-name-format", SKILL, 2), ("skill-name-mismatch", SKILL, 2)]
+        self.assertEqual(self.fields(fields), wrong)
+
     def test_every_section_has_its_own_heading(self) -> None:
         for changed in (
             GOOD_SKILL.replace("## Boundaries", "### Boundaries"),
             GOOD_SKILL.replace("## Boundaries", "## Boundaries we ignore"),
             GOOD_SKILL.replace("## Boundaries", "```\n## Boundaries\n```"),
+            GOOD_SKILL.replace("## Boundaries", "").replace("---", "---\n## Boundaries", 1),
         ):
             with self.subTest(changed[-40:]):
                 self.write(SKILL, changed)
@@ -167,9 +190,11 @@ class TestAgent(RepositoryTest):
         self.write(AGENT, listed)
         self.assertEqual(self.findings(), [])
 
-    def test_frontmatter_is_required(self) -> None:
-        self.write(AGENT, "Body.\n")
-        self.assertEqual(self.findings(), [("frontmatter-invalid", AGENT, 1)])
+    def test_frontmatter_is_required_and_has_to_be_yaml(self) -> None:
+        more_text = GOOD_AGENT.replace("tools: Read", 'tools: "Read, Grep"\n  Glob, Bash')
+        for text, line in (("Body.\n", 1), (more_text, 5)):
+            self.write(AGENT, text)
+            self.assertEqual(self.findings(), [("frontmatter-invalid", AGENT, line)])
 
 
 class TestProse(RepositoryTest):
@@ -182,7 +207,14 @@ class TestProse(RepositoryTest):
 
     def test_a_code_block_ends_at_its_own_fence(self) -> None:
         inner = "```sh\nseamless\n```"
-        for block in (f"````markdown\n{inner}\n````", f"~~~\n{inner}\n~~~", "```\n```sh\n```"):
+        for block in (
+            f"````markdown\n{inner}\n````",
+            f"~~~\n{inner}\n~~~",
+            "```\n```sh\n```",
+            "```\n- ```\nseamless\n```",
+            "1. ```sh\n   seamless\n   ```",
+            "- * ~~~\n    seamless\n    ~~~",
+        ):
             with self.subTest(block):
                 self.assertEqual(self.rules_for(f"{block}\n\nPlain."), [])
                 self.assertEqual(self.rules_for(f"{block}\n\nSeamless."), ["banned-filler"])
@@ -190,26 +222,49 @@ class TestProse(RepositoryTest):
     def test_a_fence_that_closes_on_the_same_line_opens_no_block(self) -> None:
         self.assertEqual(self.rules_for("```x``` is code.\n\nSeamless."), ["banned-filler"])
 
-    def test_a_secret_is_found_wherever_it_is(self) -> None:
-        for text in (f"The key is {TOKEN}.", f"```sh token={TOKEN}\nls\n```", f"```\n{TOKEN}\n```"):
-            with self.subTest(text):
-                self.assertEqual(self.rules_for(text), ["secret-pattern"])
+    def test_the_line_that_opens_a_block_is_code(self) -> None:
+        self.assertEqual(self.rules_for("```seamless \u2014 [x](gone.md)\nx\n```"), [])
 
     def test_the_documents_at_the_root_are_checked_too(self) -> None:
-        self.write("SECURITY.md", "Fine.\n\nA robust [link](gone.md).\n")
-        self.assertEqual(
-            self.findings(),
-            [("banned-filler", "SECURITY.md", 3), ("broken-link", "SECURITY.md", 3)],
-        )
+        self.write("SECURITY.md", f"Fine.\n\nA robust [link](gone.md) {TOKEN}.\n")
+        rules = ("banned-filler", "broken-link", "secret-pattern")
+        self.assertEqual(self.findings(), [(rule, "SECURITY.md", 3) for rule in rules])
 
     def test_a_file_that_is_not_utf_8_is_named_with_the_line(self) -> None:
         self.write("SECURITY.md", b"Fine.\nCaf\xe9.\n")
         self.assertEqual(self.findings(), [("not-utf-8", "SECURITY.md", 2)])
 
 
+class TestSecrets(RepositoryTest):
+    def test_a_secret_is_found_wherever_it_is(self) -> None:
+        for text in (f"The key is {TOKEN}.", f"```sh token={TOKEN}\nls\n```", f"```\n{TOKEN}\n```"):
+            with self.subTest(text):
+                self.assertEqual(self.rules_for(text), ["secret-pattern"])
+
+    def test_every_kind_of_token_is_known_by_its_start(self) -> None:
+        dashed = map("{}-".format, ("sk-ant", "sk-proj", "xoxb"))
+        for start in ("ghp_", "gho_", "ghs_", "github_pat_", *dashed):
+            with self.subTest(start):
+                self.assertEqual(self.rules_for(f"{start}{'A' * 24}"), ["secret-pattern"])
+                self.assertEqual(self.rules_for(f"A key that starts with `{start}`."), [])
+
+    def test_every_file_that_can_be_installed_is_read(self) -> None:
+        for name in (
+            "skills/demo-skill/examples/config.json",
+            "skills/demo-skill/references/api.md",
+            "skills/demo-skill/scripts/run.sh",
+            "agents/notes.txt",
+        ):
+            with self.subTest(name):
+                path = self.write(name, f"key:\n{TOKEN}\n".encode() + b"\xff\n")
+                self.assertEqual(self.findings(), [("secret-pattern", name, 2)])
+                path.unlink()
+
+
 class TestLinks(RepositoryTest):
     def test_links_that_lead_somewhere(self) -> None:
         self.write("skills/demo-skill/my notes.md", "")
+        self.write("skills/demo-skill/my notes (old).md", "")
         for target in (
             "SKILL.md",
             "../../skills",
@@ -218,15 +273,26 @@ class TestLinks(RepositoryTest):
             'SKILL.md "A title"',
             "my%20notes.md",
             "<my notes.md>",
+            '<my notes (old).md> "A title"',
             "https://example.com/x",
             "mailto:a@example.com",
             "tel:+15550100",
+            "HTTPS://example.com",
+            "//example.com/x",
         ):
             with self.subTest(target):
                 self.assertEqual(self.rules_for(f"See [this]({target})."), [])
 
     def test_links_that_do_not(self) -> None:
-        for target in ("gone.md", "gone file.md", f"{'x' * 300}.md", "a%00b.md"):
+        for target in (
+            "gone.md",
+            "gone file.md",
+            f"{'x' * 300}.md",
+            "a%00b.md",
+            "gone.py:12",
+            "docs:12",
+            "C:/gone.md",
+        ):
             with self.subTest(target):
                 self.write(SKILL, f"{GOOD_SKILL}\nSee [this]({target}).\n")
                 (finding,) = validate.validate_repo(self.root).findings
@@ -240,8 +306,29 @@ class TestLinks(RepositoryTest):
                 self.assertEqual(finding.message, f"link escapes repository root: {target}")
 
     def test_a_link_shown_as_code_is_not_followed(self) -> None:
-        self.assertEqual(self.rules_for("Write `[text](target.md)`."), [])
-        self.assertEqual(self.rules_for("```\n[text](target.md)\n```"), [])
+        for text in (
+            "Write `[text](gone.md)`.",
+            "Write ``a ` and [text](gone.md)``.",
+            "Write `a link:\n[text](gone.md)` here.",
+            "```\n[text](gone.md)\n```",
+        ):
+            with self.subTest(text):
+                self.assertEqual(self.rules_for(text), [])
+
+    def test_a_backtick_that_starts_no_code_hides_no_link(self) -> None:
+        for text in (
+            r"A \` and [text](gone.md) and \` again.",
+            "A ` and [text](gone.md) and `` again.",
+            "- A ` in one item\n- [text](gone.md) and ` in the next",
+            "A ` in one paragraph.\n\n[text](gone.md) and ` in the next.",
+        ):
+            with self.subTest(text):
+                self.assertEqual(self.rules_for(text), ["broken-link"])
+
+    def test_a_long_line_takes_no_time(self) -> None:
+        start = time.perf_counter()
+        self.assertEqual(self.rules_for("[text](" + " " * 2_000), [])
+        self.assertLess(time.perf_counter() - start, 5)
 
 
 class TestReadmeIndex(RepositoryTest):
