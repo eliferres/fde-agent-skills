@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import unittest
+from collections.abc import Mapping
 from pathlib import Path
 
 from helpers import ROOT, Done, FolderTest, run_program
@@ -18,12 +20,19 @@ class InstallTest(FolderTest):
         super().setUp()
         self.home, self.dest = self.root / "home", self.root / "dest"
 
-    def install(self, *args: object, script: Path = INSTALL) -> Done:
-        return run_program("/bin/bash", script, *args, env={"HOME": str(self.home)})
+    def install(
+        self, *args: object, script: Path = INSTALL, env: Mapping[str, str] | None = None
+    ) -> Done:
+        return run_program("/bin/bash", script, *args, env={"HOME": str(self.home), **(env or {})})
 
     def installed(self, folder: Path) -> list[str]:
         """Return the names in a folder; none when there is no such folder."""
         return sorted(path.name for path in folder.glob("*"))
+
+    def checkout(self) -> Path:
+        """Make a small checkout with one skill, and return its installer."""
+        self.write("repo/skills/demo/SKILL.md", "")
+        return self.write("repo/scripts/install.sh", INSTALL.read_bytes())
 
 
 class TestInstall(InstallTest):
@@ -72,9 +81,21 @@ class TestInstall(InstallTest):
         self.assertFalse(self.dest.exists())
 
     def test_an_exported_cdpath_does_not_mislead_it(self) -> None:
-        env = {"HOME": str(self.home), "CDPATH": ".:/"}
-        done = run_program("/bin/bash", "scripts/install.sh", "--dry-run", env=env)
+        script = INSTALL.relative_to(ROOT)
+        done = self.install("--dry-run", script=script, env={"CDPATH": ".:/"})
         self.assertEqual((done.status, done.err), (0, ""))
+
+    def test_two_installers_at_the_same_time_leave_the_checkout_alone(self) -> None:
+        """The other one puts its link back right after this one has removed it."""
+        script, link = self.checkout(), self.dest / "skills/demo"
+        self.assertEqual(self.install("--dest", self.dest, script=script).status, 0)
+        skill = self.root / "repo/skills/demo"
+        fake = self.write("bin/rm", f"#!/bin/sh\n/bin/rm '{link}'\n/bin/ln -s '{skill}' '{link}'\n")
+        fake.chmod(0o755)
+        path = f"{fake.parent}:{os.environ['PATH']}"
+        done = self.install("--dest", self.dest, script=script, env={"PATH": path})
+        self.assertEqual(done.status, 1)
+        self.assertEqual(self.installed(skill), ["SKILL.md"])
 
 
 class TestRefusal(InstallTest):
@@ -99,19 +120,59 @@ class TestRefusal(InstallTest):
         done = self.install("--dest", self.dest, "--mode", "copy")
         self.assertEqual((done.status, len(done.err.splitlines())), (1, len(SKILLS)))
 
+    def assert_no_folder(self, folder: Path, *options: object) -> None:
+        """Say that this folder cannot be used, in a dry run as well, and leave all as it is."""
+        before = sorted(self.root.rglob("*"))
+        message = "cannot install here, because this is not a folder that you can write to"
+        for more in ((), ("--dry-run",)):
+            done = self.install(*options, "--with-agents", *more)
+            self.assertEqual(done, (1, "", f"error: {message}: {folder}\n"))
+            self.assertEqual(sorted(self.root.rglob("*")), before)
+
+    def test_a_link_to_nothing_in_the_place_of_a_folder(self) -> None:
+        path = self.dest / "skills"
+        path.parent.mkdir()
+        path.symlink_to("gone")
+        self.assert_no_folder(path, "--dest", self.dest)
+
     def test_a_file_in_the_place_of_a_folder(self) -> None:
-        self.write("dest/agents", "")
-        done = self.install("--dest", self.dest, "--with-agents")
-        self.assertEqual((done.status, done.out), (1, ""))
-        self.assertEqual(self.installed(self.dest / "skills"), [])
+        for name in ("dest/agents", "other/skills", "file"):
+            with self.subTest(name):
+                path = self.write(name, "")
+                path.chmod(0o700)
+                base = path if name == "file" else path.parent
+                self.assert_no_folder(path, "--dest", base)
+
+    @unittest.skipIf(os.geteuid() == 0, "root writes everywhere")
+    def test_a_folder_that_cannot_be_written_to(self) -> None:
+        for name, mode in (("dest/agents", 0o500), ("other", 0o500), ("third", 0o600)):
+            with self.subTest(name):
+                folder = self.root / name
+                folder.mkdir(parents=True)
+                folder.chmod(mode)
+                self.addCleanup(folder.chmod, 0o700)
+                base = folder.parent if name == "dest/agents" else folder / "not/there/yet"
+                self.assert_no_folder(folder, "--dest", base)
+
+    def test_a_link_to_the_script_from_the_folder_it_installs_into(self) -> None:
+        self.assertEqual(self.install("--mode", "copy").status, 0)
+        skills = self.home / ".claude/skills"
+        link = self.home / ".claude/bin/install.sh"
+        link.parent.mkdir()
+        link.symlink_to(INSTALL)
+        mine = skills / "mine"
+        mine.symlink_to(self.checkout().parents[1] / "skills/demo")
+        message = f"error: these files would be installed over themselves: {skills}\n"
+        self.assertEqual(self.install(script=link), (1, "", message))
+        self.assertTrue((mine / "SKILL.md").is_file())
 
     def test_a_checkout_without_the_skills_or_the_agents(self) -> None:
-        script = self.write("repo/scripts/install.sh", INSTALL.read_bytes())
+        script = self.checkout()
+        (self.root / "repo/skills/demo/SKILL.md").unlink()
         done = self.install(script=script)
         message = f"error: no skills found in {self.root}/repo/skills\n"
         self.assertEqual(done, (1, "", message))
-        self.write("repo/skills/demo/SKILL.md", "")
-        done = self.install("--with-agents", script=script)
+        done = self.install("--with-agents", script=self.checkout())
         self.assertEqual(done, (1, "", f"error: no agents found in {self.root}/repo/agents\n"))
         self.assertFalse(self.home.exists())
 

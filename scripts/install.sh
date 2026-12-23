@@ -116,7 +116,23 @@ if [ "$WITH_AGENTS" -eq 1 ]; then
 fi
 AGENT_COUNT=$((${#SOURCES[@]} - SKILL_COUNT))
 
-# Look at every destination before the first change, so a refusal leaves nothing half installed.
+# Look at every folder and every destination before the first change, so a refusal leaves nothing
+# half installed.
+check_folder() { # <folder in this checkout> <folder to install into>
+  local folder="$2"
+  [ ! "$1" -ef "$folder" ] || fail 1 "these files would be installed over themselves: $folder"
+  # A folder that is not there yet is made in the nearest one above it.
+  until [ -e "$folder" ] || [ -L "$folder" ]; do
+    folder="$(dirname "$folder")"
+  done
+  if [ ! -d "$folder" ] || [ ! -w "$folder" ] || [ ! -x "$folder" ]; then
+    fail 1 "cannot install here, because this is not a folder that you can write to: $folder"
+  fi
+}
+
+check_folder "$REPO_ROOT/skills" "$BASE/skills"
+[ "$WITH_AGENTS" -eq 0 ] || check_folder "$REPO_ROOT/agents" "$BASE/agents"
+
 TAKEN=0
 for destination in "${DESTINATIONS[@]}"; do
   if [ -e "$destination" ] && [ ! -L "$destination" ]; then
@@ -133,7 +149,7 @@ install_item() { # <source> <destination>
   fi
   [ ! -L "$2" ] || rm "$2"
   if [ "$MODE" = "symlink" ]; then
-    ln -s "$1" "$2"
+    ln -sn "$1" "$2" # -n: never into the folder that a link at this place leads to
   else
     cp -R "$1" "$2"
   fi
