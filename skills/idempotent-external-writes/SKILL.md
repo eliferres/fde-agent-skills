@@ -64,12 +64,12 @@ For split orders or partial shipments, include the immutable shipment or documen
 
 ### 3. Execute the three-phase write cycle
 
-1. **Claim:** Attempt `INSERT ... ON CONFLICT (idempotency_key) DO NOTHING RETURNING id`. If it returns an id, search the target system (rules 7 and 8): a record with your own reference and the planned total confirms the row; a record found by another key, or a twin, sets it to `held`; otherwise proceed to the remote call. If it returns nothing, read the existing row and take the first case that fits:
+1. **Claim:** Attempt `INSERT ... ON CONFLICT (idempotency_key) DO NOTHING RETURNING id`. If it returns an id, search the target system (rules 7 and 8). Your own record confirms the row: it has your reference and the planned total, and it is not voided. Any other record found by one of the keys, or a twin, sets the row to `held`. If there is neither, proceed to the remote call. If the insert returns nothing, read the existing row and take the first case that fits:
    - `payload_sha256` differs from the stored hash: stop and hold for human review (source data changed after an earlier attempt).
    - The row is `confirmed`: skip cleanly and log as already completed.
-   - The row is `pending`: query the target system by external reference first. If the object exists remotely, record its `external_id` and update status to `confirmed`. If it genuinely does not exist, set the row to `held` rather than blindly inserting a second time.
+   - The row is `pending`: look for your own record in the target system first. If it exists, store its `external_id` and set the row to `confirmed`. If it does not, set the row to `held` rather than blindly inserting a second time.
    - The row is `failed` or `held`: write nothing until a person clears it. The person looks in the target system, then sets the row to `confirmed` with the `external_id` found there, or to `cleared` with the hash of the payload that may go out.
-   - The row is `cleared`: set it to `pending` with `UPDATE ... WHERE id = $1 AND status = 'cleared'`, and proceed to the remote call only if that changed one row.
+   - The row is `cleared`: a person has done the search, so look for your own reference only, and leave out what is voided. A record with the planned total confirms the row, and one with another total sets it back to `held`. If there is none, set the row to `pending` with `UPDATE ... WHERE id = $1 AND status = 'cleared'`, and proceed to the remote call only if that changed one row.
 2. **Call and read back:** Call the external API. Verify the returned ID and key totals match the planned payload.
 3. **Confirm:** Update the journal row to `confirmed` with `external_id` and `confirmed_at = now()`.
 
@@ -79,16 +79,26 @@ Run the exact same code path with a read-only adapter that computes every key, v
 
 ### 5. Run the daily one-to-one scan
 
-The daily scan runs as a read against the journal and the target system. It reports any confirmed key that has zero remote records or more than one.
+The daily scan runs as a read against the journal and the target system. It reports any confirmed key that has zero remote records or more than one, and any created record that was confirmed for two keys. When a record is voided for good, set its row to `held`, or the scan lists it every day.
 
 ```sql
--- remote_records is today's read of what the job created in the target system
+-- remote_records is today's read of the target system, without what is voided. A record that was
+-- entered by hand has no reference, and is known by the external_id that a person confirmed.
+-- Index both columns.
 SELECT w.idempotency_key, count(r.external_id) AS remote_count
 FROM external_writes w
 LEFT JOIN remote_records r ON r.reference = w.idempotency_key
+  OR (r.reference IS NULL AND r.external_id = w.external_id)
 WHERE w.status = 'confirmed'
 GROUP BY w.idempotency_key
 HAVING count(r.external_id) <> 1;   -- 0 = lost write, 2 or more = duplicate
+
+-- A record that a job created stands for one key. A second key confirmed with it is a lost write.
+SELECT target_system, step_name, external_id, count(*) AS key_count
+FROM external_writes
+WHERE status = 'confirmed' AND step_name = 'create'
+GROUP BY target_system, step_name, external_id
+HAVING count(external_id) > 1;
 ```
 
 ## Worked example
@@ -120,7 +130,7 @@ Decision: HOLD BOTH. Nothing separates INV-0981 from the planned invoice. A pers
 - Dry-run mode passes against real production inputs before any live switch is turned on.
 - A planted remote record with the same amount and a different order id does not block the create.
 - A planted hand-entered twin with no reference holds the item and creates nothing.
-- The daily scan returns zero rows on a clean day and names the `idempotency_key` for a planted duplicate.
+- The daily scan returns zero rows on a clean day, names the `idempotency_key` for a planted duplicate, and names a created record that was confirmed for two keys.
 
 ## Boundaries
 

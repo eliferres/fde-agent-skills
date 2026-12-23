@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The validator accepts a required section only as a `##` heading of its own, outside a code block. A `###` heading, a line in a code block and a longer title used to count.
-- The validator reads frontmatter more like YAML. An unquoted `: `, an unclosed quote, a reserved first character and a backslash that YAML does not know in double quotes are `frontmatter-invalid`, and a skill name may not end in a hyphen.
+- The validator reads frontmatter more like YAML. An unquoted `: `, an unclosed quote, a reserved first character, a backslash that YAML does not know in double quotes and a text that goes on after a comment are `frontmatter-invalid`, and a skill name may not end in a hyphen.
 - The validator does not count a link in a code block of `README.md` as an entry in the index.
 - The installer looks at every destination and at the folders above it before it changes anything, and a dry run does the same. It used to stop with a part of the skills installed, and a dry run reported success.
 - `switch_gate.py`: only `on` creates a store. `status` and `off` at a path without one end with exit code 2, and `off` says when the store had no such switch. Both used to create a store there and report "off".
@@ -27,11 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- The secret check reads every file that can be installed, and it knows more kinds of tokens. It used to skip the reference examples, every other file next to a skill, and the first line of a code block.
+- The secret check reads every file that can be installed, and it knows more kinds of tokens, among them the longer ones that GitHub gives to apps and to Actions since 2026. It used to skip the reference examples, every other file next to a skill, and the first line of a code block.
 - A code block that opens next to a list marker, or code between three backticks at the start of a line, no longer hides the rest of a document from the checks. A `~~~` block is read as code.
 - A link with a title, a space written as `%20`, angle brackets or a `tel:` address is no longer reported as broken, and neither is a link that is shown as code.
 - Folded descriptions and lists inside `metadata` are accepted, and a frontmatter finding names the line it is about.
-- The installer refuses an empty `--dest`, which used to install into the home folder. It works with an exported `CDPATH`, and it no longer reports success when it finds no skills.
+- The installer refuses an empty `--dest`, which used to install into the home folder. It works with an exported `CDPATH` and through a link to the script, and it no longer reports success when it finds no skills.
 - The installer does not install a checkout over itself, and two installers at the same time leave no links inside the checkout.
 - `switch_gate.py` reads a switch as off when its limit or its number of live runs is no number. A number of live runs that somebody changed to a text used to lift the first-run limit.
 - `switch_gate.py` still counts a verified write when its store fails right after it.
@@ -39,7 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `check_landing.py` refuses a landing when a record is not UTF-8. It used to end in a traceback.
 - The examples close their database connections. A store, a ledger or an inbox folder that cannot be used gives one line and exit code 2.
 - `safe-postgres-migrations`: a plain view and a `SECURITY DEFINER` function skip the row policies of the caller, which the rule on redaction did not say. The `search_path` rule left room for a temporary table that hides a real one, `current_user` was named as the caller inside such a function, and two schema dumps can only be equal with one `--restrict-key`. An index on a table in use is built outside a transaction.
-- `idempotent-external-writes`: the target system is searched before the first call, a changed payload is checked before a confirmed row is skipped, and rows that are `failed` or `held` have a next step, with the new status `cleared`.
+- `idempotent-external-writes`: the target system is searched before the first call, a changed payload is checked before a confirmed row is skipped, and rows that are `failed` or `held` have a next step, with the new status `cleared`. A voided record does not count as written. The daily scan finds a record that a person entered by hand and confirmed, and lists a created one that was confirmed for two keys.
 - `production-job-observability`: the redaction pattern refused words such as "disk-full" and knew one currency sign. It now covers the `note` of a step as well.
 - `financial-reconciliation-discipline`: the example query also lists a line that has lost its account, and no longer takes a line that is not posted yet for the latest one.
 - `read-only-system-integration`: a test write has to fail with a permission error. Any refusal used to count, also a "not found".

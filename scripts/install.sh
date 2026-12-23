@@ -3,8 +3,17 @@
 # Works with the Bash 3.2 that macOS ships.
 set -euo pipefail
 
+# Find this checkout, also when the script runs through a link to it or to its folder.
+SCRIPT="${BASH_SOURCE[0]}"
+while [ -L "$SCRIPT" ]; do
+  LINK="$(readlink "$SCRIPT")"
+  case "$LINK" in
+    /*) SCRIPT="$LINK" ;;
+    *) SCRIPT="$(dirname "$SCRIPT")/$LINK" ;;
+  esac
+done
 # An exported CDPATH would make cd print the folder it found, or find another one.
-REPO_ROOT="$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(CDPATH='' cd -P "$(dirname "$SCRIPT")/.." && pwd)"
 
 TARGET="claude"
 MODE="symlink"

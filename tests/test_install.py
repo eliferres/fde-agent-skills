@@ -85,6 +85,22 @@ class TestInstall(InstallTest):
         done = self.install("--dry-run", script=script, env={"CDPATH": ".:/"})
         self.assertEqual((done.status, done.err), (0, ""))
 
+    def test_a_link_to_it_installs_the_skills_of_its_own_checkout(self) -> None:
+        """Run from ~/.claude/bin, it used to take ~/.claude for the checkout."""
+        self.write("home/.claude/skills/mine/SKILL.md", "Mine.")
+        (self.home / ".claude/bin").mkdir()
+        to_script, to_link, to_folder = (
+            self.home / ".claude" / name for name in ("bin/install.sh", "bin/again.sh", "scripts")
+        )
+        to_script.symlink_to(self.checkout())
+        to_link.symlink_to("install.sh")
+        to_folder.symlink_to(self.root / "repo/scripts")
+        for script in (to_script, to_link, to_folder / "install.sh"):
+            with self.subTest(script.name):
+                dest = self.dest / script.parent.name / script.name
+                self.assertEqual(self.install("--dest", dest, script=script).status, 0)
+                self.assertEqual(self.installed(dest / "skills"), ["demo"])
+
     def test_two_installers_at_the_same_time_leave_the_checkout_alone(self) -> None:
         """The other one puts its link back right after this one has removed it."""
         script, link = self.checkout(), self.dest / "skills/demo"
@@ -154,17 +170,12 @@ class TestRefusal(InstallTest):
                 base = folder.parent if name == "dest/agents" else folder / "not/there/yet"
                 self.assert_no_folder(folder, "--dest", base)
 
-    def test_a_link_to_the_script_from_the_folder_it_installs_into(self) -> None:
-        self.assertEqual(self.install("--mode", "copy").status, 0)
-        skills = self.home / ".claude/skills"
-        link = self.home / ".claude/bin/install.sh"
-        link.parent.mkdir()
-        link.symlink_to(INSTALL)
-        mine = skills / "mine"
-        mine.symlink_to(self.checkout().parents[1] / "skills/demo")
-        message = f"error: these files would be installed over themselves: {skills}\n"
-        self.assertEqual(self.install(script=link), (1, "", message))
-        self.assertTrue((mine / "SKILL.md").is_file())
+    def test_the_checkout_itself(self) -> None:
+        script = self.checkout()
+        repo = script.parents[1]
+        message = f"error: these files would be installed over themselves: {repo / 'skills'}\n"
+        self.assertEqual(self.install("--dest", repo, script=script), (1, "", message))
+        self.assertTrue((repo / "skills/demo/SKILL.md").is_file())
 
     def test_a_checkout_without_the_skills_or_the_agents(self) -> None:
         script = self.checkout()
