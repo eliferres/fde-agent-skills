@@ -6,7 +6,7 @@ Use GitHub's private vulnerability reporting on this repository: open the Securi
 
 ## What to expect
 
-An acknowledgement within two business days. A confirmed problem gets a fix, a test that pins it, and a release, and the report is credited unless you ask otherwise.
+An acknowledgement within two business days. A confirmed problem gets a fix, a test that pins it, and a line in the changelog, and the report is credited unless you ask otherwise.
 
 ## Scope
 
@@ -14,4 +14,4 @@ The scripts, installer, validator, and skill instructions in this repository. Is
 
 ## Supported versions
 
-The newest release only. Older tags get no fixes.
+The `main` branch only. Tags get no fixes.

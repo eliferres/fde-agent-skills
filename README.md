@@ -33,11 +33,11 @@ cd fde-agent-skills
 ./scripts/install.sh --target project --dest /path/to/your-repo
 ```
 
-Use `--mode copy` instead of the default `--mode symlink` if you prefer standalone copies that do not track this checkout. The installer replaces a link of the same name and nothing else. When a file or a folder is in the way, it names it, changes nothing, and exits with code 1.
+Use `--mode copy` instead of the default `--mode symlink` if you prefer standalone copies that do not track this checkout. The installer replaces a link of the same name and nothing else. When a file or a folder is in the way, or a folder cannot be written to, it names it, changes nothing, and exits with code 1.
 
 ## Skills included
 
-Every skill follows the open [`SKILL.md` format](https://agentskills.io/specification): YAML frontmatter that says when to use it, then the failure mode, the core rules, a step-by-step protocol, a worked example, a verification checklist, and the boundaries.
+Every skill is a folder in the open [`SKILL.md` format](https://agentskills.io/specification), with YAML frontmatter that says when to use it. The format leaves the text free. Here every skill has the same six sections: the failure mode, the core rules, a step-by-step protocol, a worked example, a verification checklist, and the boundaries.
 
 | Skill | Problem it solves |
 | --- | --- |
@@ -56,7 +56,7 @@ Every skill follows the open [`SKILL.md` format](https://agentskills.io/specific
 | [`source-sweep-before-figures`](skills/source-sweep-before-figures/SKILL.md) | Reads every system that holds a fact and reconciles the differences before a plan states a figure. |
 | [`fact-checked-drafts`](skills/fact-checked-drafts/SKILL.md) | Attaches a claim-and-confidence block to an email or memo draft, works every claim to High, and cuts what cannot be verified. |
 | [`read-only-system-integration`](skills/read-only-system-integration/SKILL.md) | Proves a new connection with one read, names the account it reaches, grants least privilege, and keeps writes out of interactive sessions. |
-| [`drop-folder-ingestion`](skills/drop-folder-ingestion/SKILL.md) | Reads each dropped file once by checksum in a fixed order, holds any file with the wrong shape, and offers a count-only dry run. |
+| [`drop-folder-ingestion`](skills/drop-folder-ingestion/SKILL.md) | Reads each dropped file once by checksum in a fixed order, holds any file with the wrong shape, and offers a dry run that writes nothing. |
 | [`executive-decision-briefs`](skills/executive-decision-briefs/SKILL.md) | Puts a choice on two pages: options side by side, the cost, what we accept, when the other option wins, and what to confirm. |
 | [`session-handover-at-limits`](skills/session-handover-at-limits/SKILL.md) | Saves state, a one-line pickup, and per-thread status so work survives a context, usage, or account limit. |
 
@@ -115,6 +115,7 @@ These skills pair with the standalone, zero-dependency CLI tools on [github.com/
 
 - Skills instruct agents; they are not hard enforcement by themselves. Pair them with mechanical CI checks, database constraints, and deterministic pre-execution hooks for safety-critical boundaries.
 - Subagent YAML `tools` lists follow Claude Code conventions and may need light adaptation for other agent runtimes.
+- The validator reads frontmatter line by line and is no full YAML parser. Text in quotes or in brackets has to end on the line it starts on, and what stands in brackets or inside a nested field is not checked.
 - SQL examples target Postgres 15+ (and managed Postgres such as Supabase); syntax for identity columns or `CHECK` regexes differs in MySQL or SQLite.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) to propose fixes or new skills. Released under the [MIT License](LICENSE).

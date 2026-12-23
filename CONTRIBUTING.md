@@ -16,4 +16,4 @@ python3 scripts/validate.py
 python3 -m unittest discover -s tests -v
 ```
 
-CI also runs `ruff check .`, `ruff format --check .`, strict `mypy` and a coverage floor; `pip install --group dev` installs the pinned versions it uses, and their settings are in `pyproject.toml`.
+CI also runs `ruff check .`, `ruff format --check .`, strict `mypy` and a coverage floor; `pip install --group dev` installs the pinned versions it uses, and their settings are in `pyproject.toml`. That command needs Python 3.11 and pip 25.1 or newer.
