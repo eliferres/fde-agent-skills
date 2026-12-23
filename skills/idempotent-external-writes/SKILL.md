@@ -64,7 +64,7 @@ For split orders or partial shipments, include the immutable shipment or documen
 
 ### 3. Execute the three-phase write cycle
 
-1. **Claim:** Attempt `INSERT ... ON CONFLICT (idempotency_key) DO NOTHING RETURNING id`. If it returns an id, search the target system (rules 7 and 8): a record with one of the keys confirms the row, a twin sets it to `held`, and otherwise proceed to the remote call. If it returns nothing, read the existing row and take the first case that fits:
+1. **Claim:** Attempt `INSERT ... ON CONFLICT (idempotency_key) DO NOTHING RETURNING id`. If it returns an id, search the target system (rules 7 and 8): a record with your own reference and the planned total confirms the row; a record found by another key, or a twin, sets it to `held`; otherwise proceed to the remote call. If it returns nothing, read the existing row and take the first case that fits:
    - `payload_sha256` differs from the stored hash: stop and hold for human review (source data changed after an earlier attempt).
    - The row is `confirmed`: skip cleanly and log as already completed.
    - The row is `pending`: query the target system by external reference first. If the object exists remotely, record its `external_id` and update status to `confirmed`. If it genuinely does not exist, set the row to `held` rather than blindly inserting a second time.
