@@ -46,6 +46,7 @@ FILLER_RE = re.compile(
 )
 SECRET_RE = re.compile(
     r"sk-(?:ant|proj)-[A-Za-z0-9_-]{10,}|gh[oprsu]_[A-Za-z0-9]{20,}|"
+    r"ghs_[0-9]+_eyJ[A-Za-z0-9_-]{10,}|"
     r"github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[bap]-[0-9A-Za-z-]{10,}|"
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----"
 )

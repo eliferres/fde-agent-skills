@@ -27,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- The secret check reads every file that can be installed, and it knows more kinds of tokens. It used to skip the reference examples, every other file next to a skill, and the first line of a code block.
+- The secret check reads every file that can be installed, and it knows more kinds of tokens, among them the longer ones that GitHub gives to apps and to Actions since 2026. It used to skip the reference examples, every other file next to a skill, and the first line of a code block.
 - A code block that opens next to a list marker, or code between three backticks at the start of a line, no longer hides the rest of a document from the checks. A `~~~` block is read as code.
 - A link with a title, a space written as `%20`, angle brackets or a `tel:` address is no longer reported as broken, and neither is a link that is shown as code.
 - Folded descriptions and lists inside `metadata` are accepted, and a frontmatter finding names the line it is about.
@@ -40,7 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The examples close their database connections. A store, a ledger or an inbox folder that cannot be used gives one line and exit code 2.
 - `safe-postgres-migrations`: a plain view and a `SECURITY DEFINER` function skip the row policies of the caller, which the rule on redaction did not say. The `search_path` rule left room for a temporary table that hides a real one, `current_user` was named as the caller inside such a function, and two schema dumps can only be equal with one `--restrict-key`. An index on a table in use is built outside a transaction.
 - `idempotent-external-writes`: the target system is searched before the first call, a changed payload is checked before a confirmed row is skipped, and rows that are `failed` or `held` have a next step, with the new status `cleared`. The daily scan finds a record that a person entered by hand and confirmed.
-- `production-job-observability`: the redaction pattern refused words such as "disk-full" and knew one currency sign. It now covers the `note` of a step as well.
+- `production-job-observability`: the redaction pattern refused words such as "disk-full" and "highs_and_lows", and knew one currency sign. It now covers the `note` of a step as well.
 - `financial-reconciliation-discipline`: the example query also lists a line that has lost its account, and no longer takes a line that is not posted yet for the latest one.
 - `read-only-system-integration`: a test write has to fail with a permission error. Any refusal used to count, also a "not found".
 - `two-layer-agent-orchestration`: tests, review and approval come before the merge lock, as its rules say.

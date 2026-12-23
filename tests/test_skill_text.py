@@ -46,5 +46,33 @@ class TestAdvisoryLock(FolderTest):
         self.assertTrue(self.is_free())
 
 
+class TestRedaction(unittest.TestCase):
+    """The check on what a run may say, in the production-job-observability skill."""
+
+    def setUp(self) -> None:
+        shown = re.findall(r"!~ '(.+?)'\)", skill_text("production-job-observability"))
+        self.assertEqual(len(shown), 2)
+        (pattern,) = set(shown)  # one for a run and its steps
+        self.pattern: re.Pattern[str] = re.compile(
+            pattern.replace(r"\m", r"\b")
+        )  # Postgres: a word starts here
+
+    def test_money_and_tokens_are_refused(self) -> None:
+        old, new = "A1" * 18, "15368_eyJhbGciOiJSUzI1NiJ9.e30.c2ln"  # new since October 2026
+        for text in (
+            *("paid $1,250", "€5", "key sk-abc", "keysk-ant-1", "github_pat_1", "xoxb-1"),
+            *(f"token gh{kind}_{old}" for kind in "oprsu"),
+            *(f"https://x-access-token:ghs_{new}@github.com", f"cut short: ghs_{new[:7]}"),
+            rf"a line\nghp_{old}",
+        ):
+            with self.subTest(text):
+                self.assertRegex(text, self.pattern)
+
+    def test_plain_words_are_taken(self) -> None:
+        for text in ("disk-full", "1,250 rows", "highs_and_lows", "weighs_approximately_10"):
+            with self.subTest(text):
+                self.assertNotRegex(text, self.pattern)
+
+
 if __name__ == "__main__":
     unittest.main()

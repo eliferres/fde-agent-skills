@@ -50,7 +50,7 @@ CREATE TABLE job_runs (
   rows_written    integer NOT NULL DEFAULT 0,
   rows_held       integer NOT NULL DEFAULT 0,
   summary_text    text NOT NULL DEFAULT ''
-                  CHECK (summary_text !~ '[$€£¥]|\msk-|sk-(ant|proj)-|gh[oprsu]_[A-Za-z0-9]{20}|github_pat_|xox[bap]-')
+                  CHECK (summary_text !~ '[$€£¥]|\msk-|sk-(ant|proj)-|\mgh[oprsu]_|gh[oprsu]_[A-Za-z0-9]{20}|github_pat_|xox[bap]-')
 );
 ```
 
@@ -92,7 +92,7 @@ CREATE TABLE job_run_steps (
   items_in   integer NOT NULL DEFAULT 0,
   items_out  integer NOT NULL DEFAULT 0,
   note       text NOT NULL DEFAULT ''
-             CHECK (note !~ '[$€£¥]|\msk-|sk-(ant|proj)-|gh[oprsu]_[A-Za-z0-9]{20}|github_pat_|xox[bap]-'),
+             CHECK (note !~ '[$€£¥]|\msk-|sk-(ant|proj)-|\mgh[oprsu]_|gh[oprsu]_[A-Za-z0-9]{20}|github_pat_|xox[bap]-'),
   PRIMARY KEY (run_id, step_no)
 );
 
