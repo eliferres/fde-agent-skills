@@ -257,7 +257,7 @@ class TestSecrets(RepositoryTest):
 
     def test_every_kind_of_token_is_known_by_its_start(self) -> None:
         dashed = map("{}-".format, ("sk-ant", "sk-proj", "xoxb"))
-        for start in ("ghp_", "gho_", "ghs_", "github_pat_", *dashed):
+        for start in (*map("gh{}_".format, "oprsu"), "github_pat_", *dashed):
             with self.subTest(start):
                 self.assertEqual(self.rules_for(f"{start}{'A' * 24}"), ["secret-pattern"])
                 self.assertEqual(self.rules_for(f"A key that starts with `{start}`."), [])
@@ -268,6 +268,7 @@ class TestSecrets(RepositoryTest):
             "skills/demo-skill/references/api.md",
             "skills/demo-skill/scripts/run.sh",
             "agents/notes.txt",
+            "agents/drafts/reviewer.md",
         ):
             with self.subTest(name):
                 path = self.write(name, f"key:\n{TOKEN}\n".encode() + b"\xff\n")

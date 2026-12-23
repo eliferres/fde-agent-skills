@@ -8,6 +8,7 @@ import threading
 import unittest
 from collections.abc import Callable, Iterator
 from typing import Any
+from unittest import mock
 
 from helpers import ROOT, Done, FolderTest, run_program, skill_text, switch_gate
 
@@ -121,11 +122,18 @@ class TestSwitch(GateTest):
 
     def test_an_approval_from_the_future_is_refused(self) -> None:
         """Today is the latest date that it is anywhere on earth."""
-        today = dt.datetime.now(dt.timezone(dt.timedelta(hours=14))).date()
-        self.approve(approved_on=today.isoformat())
-        date = (today + dt.timedelta(days=2)).isoformat()
-        with self.assertRaisesRegex(switch_gate.Refused, f"approved_on is in the future: {date}"):
-            self.approve(approved_on=date)
+
+        class Clock(dt.datetime):
+            """The evening of 1 March in London, which is 2 March in Auckland."""
+
+            @classmethod
+            def now(cls, tz: dt.tzinfo | None = None) -> Clock:
+                return cls(2026, 3, 1, 20, tzinfo=dt.timezone.utc).astimezone(tz)
+
+        with mock.patch.object(dt, "datetime", Clock):
+            self.approve(approved_on="2026-03-02")
+            with self.assertRaisesRegex(switch_gate.Refused, "in the future: 2026-03-03"):
+                self.approve(approved_on="2026-03-03")
 
     def test_turning_off_needs_no_approval_and_leaves_an_event(self) -> None:
         self.approve()
