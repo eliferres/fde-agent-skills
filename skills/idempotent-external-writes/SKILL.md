@@ -69,7 +69,7 @@ For split orders or partial shipments, include the immutable shipment or documen
    - The row is `confirmed`: skip cleanly and log as already completed.
    - The row is `pending`: query the target system by external reference first. If the object exists remotely, record its `external_id` and update status to `confirmed`. If it genuinely does not exist, set the row to `held` rather than blindly inserting a second time.
    - The row is `failed` or `held`: write nothing until a person clears it. The person looks in the target system, then sets the row to `confirmed` with the `external_id` found there, or to `cleared` with the hash of the payload that may go out.
-   - The row is `cleared`: set it to `pending` with `UPDATE ... WHERE id = $1 AND status = 'cleared'`, and proceed to the remote call only if that changed one row.
+   - The row is `cleared`: a person has done the search, so look for your own reference only. A record that has it confirms the row. Otherwise set the row to `pending` with `UPDATE ... WHERE id = $1 AND status = 'cleared'`, and proceed to the remote call only if that changed one row.
 2. **Call and read back:** Call the external API. Verify the returned ID and key totals match the planned payload.
 3. **Confirm:** Update the journal row to `confirmed` with `external_id` and `confirmed_at = now()`.
 
@@ -82,10 +82,11 @@ Run the exact same code path with a read-only adapter that computes every key, v
 The daily scan runs as a read against the journal and the target system. It reports any confirmed key that has zero remote records or more than one.
 
 ```sql
--- remote_records is today's read of what the job created in the target system
+-- remote_records is today's read of the target system. A record that was entered by hand has no
+-- reference, and is known by the external_id that a person confirmed.
 SELECT w.idempotency_key, count(r.external_id) AS remote_count
 FROM external_writes w
-LEFT JOIN remote_records r ON r.reference = w.idempotency_key
+LEFT JOIN remote_records r ON r.reference = w.idempotency_key OR r.external_id = w.external_id
 WHERE w.status = 'confirmed'
 GROUP BY w.idempotency_key
 HAVING count(r.external_id) <> 1;   -- 0 = lost write, 2 or more = duplicate

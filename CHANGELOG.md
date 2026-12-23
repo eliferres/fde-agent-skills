@@ -39,7 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `check_landing.py` refuses a landing when a record is not UTF-8. It used to end in a traceback.
 - The examples close their database connections. A store, a ledger or an inbox folder that cannot be used gives one line and exit code 2.
 - `safe-postgres-migrations`: a plain view and a `SECURITY DEFINER` function skip the row policies of the caller, which the rule on redaction did not say. The `search_path` rule left room for a temporary table that hides a real one, `current_user` was named as the caller inside such a function, and two schema dumps can only be equal with one `--restrict-key`. An index on a table in use is built outside a transaction.
-- `idempotent-external-writes`: the target system is searched before the first call, a changed payload is checked before a confirmed row is skipped, and rows that are `failed` or `held` have a next step, with the new status `cleared`.
+- `idempotent-external-writes`: the target system is searched before the first call, a changed payload is checked before a confirmed row is skipped, and rows that are `failed` or `held` have a next step, with the new status `cleared`. The daily scan finds a record that a person entered by hand and confirmed.
 - `production-job-observability`: the redaction pattern refused words such as "disk-full" and knew one currency sign. It now covers the `note` of a step as well.
 - `financial-reconciliation-discipline`: the example query also lists a line that has lost its account, and no longer takes a line that is not posted yet for the latest one.
 - `read-only-system-integration`: a test write has to fail with a permission error. Any refusal used to count, also a "not found".
