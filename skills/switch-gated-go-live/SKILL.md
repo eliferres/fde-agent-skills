@@ -23,7 +23,7 @@ Split deploying code from turning a write on: give each write path its own switc
 4. **Dated approval required.** A dated approval turns a switch on and records the approver, the date, the evidence (the dry-run output they saw), the undo, and the first-run limit. If any part is missing, the switch stays off.
 5. **Read at every write.** Read the switch at the moment of each write, not once at start-up. Turning a switch off stops a run that is already going.
 6. **Small, verified first run.** Write a few records on the first live run, read each one back from the target system, and compare it to the plan.
-7. **One-step off.** Turning a switch off takes one step and needs no approval. Test the off step before the first switch-on.
+7. **One-step off.** Turning a switch off takes one step and needs no approval. Test the off step on a scratch store before the first switch-on.
 
 ## Step-by-step protocol
 

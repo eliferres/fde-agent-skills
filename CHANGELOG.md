@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The validator reads frontmatter more like YAML. An unquoted `: `, an unclosed quote, a reserved first character and a backslash that YAML does not know in double quotes are `frontmatter-invalid`, and a skill name may not end in a hyphen.
 - The validator does not count a link in a code block of `README.md` as an entry in the index.
 - The installer looks at every destination and at the folders above it before it changes anything, and a dry run does the same. It used to stop with a part of the skills installed, and a dry run reported success.
-- `switch_gate.py`: only `on` creates a store. `status` and `off` at a path without one end with exit code 2, and `off` says when the store had no such switch. Both used to create an empty store and report "off".
+- `switch_gate.py`: only `on` creates a store. `status` and `off` at a path without one end with exit code 2, and `off` says when the store had no such switch. Both used to create a store there and report "off".
 - `switch_gate.py` refuses an approval that is dated in the future.
 - An interrupted write or read-back turns the switch of `switch_gate.py` off.
 - `ingest.py` says that the first line of a file is not the agreed header, and no longer prints that line, which can be account data.
@@ -28,7 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The secret check reads every file that can be installed, and it knows more kinds of tokens. It used to skip the reference examples, every other file next to a skill, and the first line of a code block.
-- A code block inside a list, or code between three backticks at the start of a line, no longer hides the rest of a document from the checks. A `~~~` block is read as code.
+- A code block that opens next to a list marker, or code between three backticks at the start of a line, no longer hides the rest of a document from the checks. A `~~~` block is read as code.
 - A link with a title, a space written as `%20`, angle brackets or a `tel:` address is no longer reported as broken, and neither is a link that is shown as code.
 - Folded descriptions and lists inside `metadata` are accepted, and a frontmatter finding names the line it is about.
 - The installer refuses an empty `--dest`, which used to install into the home folder. It works with an exported `CDPATH`, and it no longer reports success when it finds no skills.
