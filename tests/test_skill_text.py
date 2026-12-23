@@ -61,11 +61,12 @@ class TestRedaction(unittest.TestCase):
         )  # Postgres: a word starts here
 
     def test_money_and_tokens_are_refused(self) -> None:
-        old, new = "A1" * 18, "15368_eyJhbGciOiJSUzI1NiJ9.e30.c2ln"  # new since October 2026
+        old, new = "A1" * 18, "15368_eyJhbGciOiJSUzI1NiJ9.e30.c2ln"  # new in 2026
         for text in (
             *("paid $1,250", "€5", "key sk-abc", "keysk-ant-1", "github_pat_1", "xoxb-1"),
             *(f"token gh{kind}_{old}" for kind in "oprsu"),
             *(f"https://x-access-token:ghs_{new}@github.com", f"cut short: ghs_{new[:7]}"),
+            f"token%3Dghs_{new}",
             rf"a line\nghp_{old}",
         ):
             with self.subTest(text):
