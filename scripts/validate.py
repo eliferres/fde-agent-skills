@@ -1,40 +1,33 @@
 #!/usr/bin/env python3
-"""Validate Agent Skills, subagent specs, reference examples, links, and prose hygiene in this repository.
+"""Validate the skills, subagent specs, reference examples, links and prose of this repository.
 
 Standard library only (Python 3.9+).
 
 Exit codes:
   0  all checks passed
   1  one or more validation findings
-  2  usage or configuration error
+  2  usage error, or a file that cannot be read
 """
+
 from __future__ import annotations
 
 import argparse
 import ast
+import itertools
 import json
+import os
+import posixpath
 import re
 import sys
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import NamedTuple
+from urllib.parse import unquote
 
 __version__ = "0.2.0"
 
-SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,63}$")
-LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
-DASH_RE = re.compile(r"[\u2013\u2014]")
-SECRET_RE = re.compile(
-    r"(?:sk[-]ant-[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|"
-    r"AKIA[0-9A-Z]{16}|xox[bap]-[0-9A-Za-z-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)"
-)
-BANNED_PROSE_RE = re.compile(
-    r"\b(?:delve|crucial|pivotal|landscape|tapestry|testament|underscore|"
-    r"showcase|leverage|seamless|robust|comprehensive|streamline|empower|"
-    r"elevate|cutting-edge|blazing|effortless)\b",
-    re.IGNORECASE,
-)
-
-REQUIRED_SKILL_SECTIONS = (
+DOCUMENTS = ("README.md", "METHODOLOGY.md", "CONTRIBUTING.md", "SECURITY.md", "CHANGELOG.md")
+REQUIRED_SECTIONS = (
     "## The failure mode",
     "## Core rules",
     "## Step-by-step protocol",
@@ -43,309 +36,359 @@ REQUIRED_SKILL_SECTIONS = (
     "## Boundaries",
 )
 
+SLUG_RE = re.compile(r"(?=.{2,64}$)[a-z0-9]+(?:-[a-z0-9]+)*")
+DASH_RE = re.compile("[\u2013\u2014]")
+FILLER_RE = re.compile(
+    r"\b(?:delve|crucial|pivotal|landscape|tapestry|testament|underscore|"
+    r"showcase|leverage|seamless|robust|comprehensive|streamline|empower|"
+    r"elevate|cutting-edge|blazing|effortless)\b",
+    re.IGNORECASE,
+)
+SECRET_RE = re.compile(
+    r"sk-(?:ant|proj)-[A-Za-z0-9_-]{10,}|gh[oprsu]_[A-Za-z0-9]{20,}|"
+    r"github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[bap]-[0-9A-Za-z-]{10,}|"
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----"
+)
 
-def parse_frontmatter(text: str) -> tuple[dict[str, str] | None, str]:
-    """Parse flat YAML frontmatter delimited by leading '---' lines."""
-    lines = text.splitlines()
-    if not lines or lines[0].strip() != "---":
-        return None, text
-    end_idx = None
-    for idx in range(1, len(lines)):
-        if lines[idx].strip() == "---":
-            end_idx = idx
-            break
-    if end_idx is None:
-        return None, text
-    meta: dict[str, str] = {}
-    for raw in lines[1:end_idx]:
-        stripped = raw.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        if ":" not in stripped:
-            return None, text
-        key, val = stripped.split(":", 1)
-        val = val.strip()
-        if len(val) >= 2 and ((val[0] == '"' and val[-1] == '"') or (val[0] == "'" and val[-1] == "'")):
-            val = val[1:-1]
-        meta[key.strip()] = val
-    body = "\n".join(lines[end_idx + 1 :])
-    return meta, body
+# A code block can open next to the marker of a list item, and it closes on a line of its own.
+FENCE_RE = re.compile(
+    r"\s*(?P<item>(?:[-*+]|\d+[.)])\s+)*(?P<marker>`{3,}|~{3,})(?P<language>[^`]*)"
+)
+# Code in a sentence runs from some backticks to the next run of as many, in the same paragraph,
+# list item or table row. A backslash takes the meaning from the backtick after it.
+CODE_SPAN_RE = re.compile(
+    r"(?<![\\`])(`+)(?!`)(?:(?!\n\s*(?:\n|[#>|]|[-*+]\s|\d+[.)]\s)).)+?(?<!`)\1(?!`)", re.DOTALL
+)
+LINK_RE = re.compile(r"\]\((\s*<[^>]*>[^)]*|[^)]*)\)")
+LINK_TITLE_RE = re.compile(r"""\s["'].*""")
+WEB_ADDRESS_RE = re.compile(r"(?:https?|mailto|tel):|//", re.IGNORECASE)
+
+FRONTMATTER_RE = re.compile(r"---[ \t]*\n(.*?)^---[ \t]*$", re.DOTALL | re.MULTILINE)
+# Text without quotes. YAML refuses ": " in it, which would open another field, and " #" ends it.
+PLAIN = r"(?:(?!:(?:[ ]|$)|[ ]\#)[^\t])*"
+# What a backslash can stand in front of in double quotes.
+ESCAPE = r'\\(?:["\\/ 0abefnrtvLNP_]|x[\da-fA-F]{2}|u[\da-fA-F]{4}|U[\da-fA-F]{8})'
+# One `key: value` line, with a group for each way to write the value. A comment may follow it.
+# Text without quotes cannot start with a character that YAML has another use for.
+FIELD_RE = re.compile(
+    rf"""(?P<key>[\w-]+)[ ]*:
+    (?:[ ]+(?:
+        "(?P<double>(?:[^"\\]|{ESCAPE})*)"
+      | '(?P<single>(?:[^']|'')*)'
+      | (?P<brackets>[\[{{].*[\]}}])
+      | [|>][-+1-9]*(?P<block>)
+      | (?P<plain>(?![-?:](?:[ ]|$))[^\s"'`@%,&*!\[\]{{}}\#|>]{PLAIN})
+    )|(?P<nested>))
+    (?:[ ]+\#.*)?[ ]*""",
+    re.VERBOSE,
+)
+NESTED_RE = re.compile(r"[ ]+(?:-|[\w-]+[ ]*:)(?:[ ].*)?")
+# What an indented line below a value can hold, by the way the value is written.
+BELOW = {
+    "plain": re.compile(rf"[ ]+(?![\s\#]){PLAIN}"),
+    "block": re.compile(r"[ ].*"),
+    "nested": re.compile(r"[ ].*"),
+}
 
 
-def strip_code_segments(line: str) -> str:
-    """Remove inline backtick spans before prose-word linting."""
-    return re.sub(r"`[^`]*`", "", line)
+class Finding(NamedTuple):
+    """One broken rule in one file. Line 0 stands for the file as a whole."""
+
+    rule: str
+    path: str
+    line: int
+    message: str
 
 
-def check_markdown_text(rel_path: str, text: str, findings: list[dict[str, Any]]) -> None:
-    """Check secrets everywhere, plus dashes and banned filler in prose lines."""
-    in_fence = False
-    for lineno, line in enumerate(text.splitlines(), 1):
-        if line.strip().startswith("```"):
-            in_fence = not in_fence
-            continue
-        m_sec = SECRET_RE.search(line)
-        if m_sec:
-            findings.append(
-                {
-                    "rule": "secret-pattern",
-                    "path": rel_path,
-                    "line": lineno,
-                    "message": f"secret-like token matched ({m_sec.group(0)[:12]}...)",
-                }
+class Line(NamedTuple):
+    """One line of a Markdown file, as it is written and as prose, which holds no code."""
+
+    number: int
+    text: str
+    in_code: bool
+    prose: str
+
+
+class Document(NamedTuple):
+    """A Markdown file, named by its path from the repository root."""
+
+    path: str
+    text: str
+    lines: list[Line]
+
+
+class Link(NamedTuple):
+    """A link to a file: its target as written, and as a path from the repository root."""
+
+    line: int
+    target: str
+    path: str
+
+
+class Field(NamedTuple):
+    """One frontmatter field: how its value is written, the value, and the line of its key."""
+
+    kind: str
+    value: str
+    line: int
+
+    @property
+    def text(self) -> str:
+        """Return the value when it is a text, and nothing for a list or for nested fields."""
+        return "" if self.kind in {"brackets", "nested"} else self.value
+
+
+NO_FIELD = Field("missing", "", 1)
+
+
+class Report(NamedTuple):
+    """What was checked, and every finding."""
+
+    root: str
+    skills_checked: int
+    agents_checked: int
+    examples_checked: int
+    findings: list[Finding]
+
+    @property
+    def ok(self) -> bool:
+        """Say whether every check passed."""
+        return not self.findings
+
+    def as_json(self) -> str:
+        """Return the report for a program to read."""
+        findings = [finding._asdict() for finding in self.findings]
+        return json.dumps({**self._asdict(), "findings": findings, "ok": self.ok}, indent=2)
+
+    def as_text(self) -> str:
+        """Return the report for a person to read."""
+        if self.ok:
+            return (
+                f"PASS: {self.skills_checked} skills and {self.agents_checked} agents validated "
+                f"with 0 findings ({self.examples_checked} reference examples parsed)"
             )
-        if in_fence:
-            continue
-        if DASH_RE.search(line):
-            findings.append(
-                {
-                    "rule": "no-em-en-dash",
-                    "path": rel_path,
-                    "line": lineno,
-                    "message": "contains an em or en dash; use plain punctuation",
-                }
-            )
-        prose_only = strip_code_segments(line)
-        m_ban = BANNED_PROSE_RE.search(prose_only)
-        if m_ban:
-            findings.append(
-                {
-                    "rule": "banned-filler",
-                    "path": rel_path,
-                    "line": lineno,
-                    "message": f"contains banned filler word '{m_ban.group(0)}'",
-                }
-            )
+        lines = [f"FAIL [{f.rule}] {f.path}:{f.line}: {f.message}" for f in self.findings]
+        return "\n".join([*lines, f"FAIL: {len(self.findings)} finding(s) in {self.root}"])
 
 
-def check_local_links(root: Path, file_path: Path, text: str, findings: list[dict[str, Any]]) -> None:
-    """Verify every relative markdown link points to an existing path inside root."""
-    rel_file = str(file_path.relative_to(root))
-    in_fence = False
-    for lineno, line in enumerate(text.splitlines(), 1):
-        if line.strip().startswith("```"):
-            in_fence = not in_fence
-            continue
-        if in_fence:
-            continue
-        for match in LINK_RE.finditer(line):
-            target = match.group(1).strip()
-            if not target or target.startswith(("#", "http://", "https://", "mailto:")):
-                continue
-            target_no_anchor = target.split("#", 1)[0]
-            if not target_no_anchor:
-                continue
-            resolved = (file_path.parent / target_no_anchor).resolve()
-            try:
-                resolved.relative_to(root.resolve())
-            except ValueError:
-                findings.append(
-                    {
-                        "rule": "broken-link",
-                        "path": rel_file,
-                        "line": lineno,
-                        "message": f"link escapes repository root: {target}",
-                    }
-                )
-                continue
-            if not resolved.exists():
-                findings.append(
-                    {
-                        "rule": "broken-link",
-                        "path": rel_file,
-                        "line": lineno,
-                        "message": f"broken local link: {target}",
-                    }
-                )
+def validate_repo(root: Path) -> Report:
+    """Run every check on the repository at root."""
+    skills = sorted(root.glob("skills/*/SKILL.md"))
+    agents = sorted(root.glob("agents/*.md"))
+    examples = sorted(root.glob("skills/*/examples/*.py"))
+    documents = [root / name for name in DOCUMENTS if (root / name).is_file()]
+    shipped = sorted([*root.glob("agents/**/*"), *root.glob("skills/**/*")])
+    entries = [path.relative_to(root).as_posix() for path in (*skills, *agents)]
+
+    findings: list[Finding] = []
+    if not skills:
+        findings.append(Finding("missing-skills", "skills", 0, "no skills/*/SKILL.md files found"))
+    for path in (*skills, *agents, *documents):
+        findings += check_markdown(root, path, entries)
+    for path in examples:
+        findings += check_example(root, path)
+    for path in (*documents, *filter(Path.is_file, shipped)):
+        findings += check_secrets(root, path)
+    return Report(str(root), len(skills), len(agents), len(examples), findings)
 
 
-def check_examples(root: Path, skill_dir: Path, findings: list[dict[str, Any]]) -> int:
-    """Verify every reference example under a skill's examples/ folder is valid Python."""
-    examples = sorted((skill_dir / "examples").glob("*.py")) if (skill_dir / "examples").is_dir() else []
-    for example in examples:
-        try:
-            ast.parse(example.read_text(encoding="utf-8"), filename=str(example))
-        except (SyntaxError, UnicodeDecodeError) as exc:
-            findings.append(
-                {
-                    "rule": "example-syntax",
-                    "path": str(example.relative_to(root)),
-                    "line": getattr(exc, "lineno", 0) or 0,
-                    "message": f"reference example does not parse: {exc.__class__.__name__}",
-                }
-            )
-    return len(examples)
-
-
-def check_readme_index(root: Path, skill_files: list[Path], agent_files: list[Path],
-                       findings: list[dict[str, Any]]) -> None:
-    """Verify README.md links every skill and every agent, so nothing ships unlisted."""
-    readme = root / "README.md"
-    if not readme.is_file():
+def check_markdown(root: Path, path: Path, entries: Iterable[str]) -> Iterator[Finding]:
+    """Run the checks that fit one Markdown file. README.md has to link every entry."""
+    name = path.relative_to(root).as_posix()
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as error:
+        line = error.object.count(b"\n", 0, error.start) + 1
+        yield Finding("not-utf-8", name, line, "is not UTF-8 text")
         return
-    targets = {m.group(1).strip().split("#", 1)[0] for m in LINK_RE.finditer(readme.read_text(encoding="utf-8"))}
-    for item in [*skill_files, *agent_files]:
-        rel = item.relative_to(root).as_posix()
-        if rel not in targets:
-            findings.append(
-                {
-                    "rule": "readme-entry-missing",
-                    "path": "README.md",
-                    "line": 0,
-                    "message": f"README.md does not link {rel}",
-                }
-            )
+    document = Document(name, text, list(markdown_lines(text)))
+    if name == "README.md":
+        yield from check_index(document, entries)
+    elif name not in DOCUMENTS:
+        yield from check_entry(document)
+    yield from check_prose(document)
+    yield from check_links(root, document)
 
 
-def validate_repo(root: Path) -> dict[str, Any]:
-    """Run all checks on a repository root and return a structured report."""
-    findings: list[dict[str, Any]] = []
-    examples_checked = 0
-    skills_dir = root / "skills"
-    agents_dir = root / "agents"
+def markdown_lines(text: str) -> Iterator[Line]:
+    """Yield the lines of a Markdown text, telling code from prose."""
+    lines = text.splitlines()
+    in_code = list(in_code_block(lines))
+    outside = "\n".join("" if code else line for line, code in zip(lines, in_code))
+    prose = CODE_SPAN_RE.sub(lambda span: "\n" * span[0].count("\n"), outside).split("\n")
+    return map(Line, itertools.count(1), lines, in_code, prose)
 
-    skill_files = sorted(skills_dir.glob("*/SKILL.md")) if skills_dir.is_dir() else []
-    agent_files = sorted(agents_dir.glob("*.md")) if agents_dir.is_dir() else []
 
-    if not skill_files:
-        findings.append(
-            {
-                "rule": "missing-skills",
-                "path": "skills",
-                "line": 0,
-                "message": "no skills/*/SKILL.md files found",
-            }
-        )
+def in_code_block(lines: Iterable[str]) -> Iterator[bool]:
+    """Say of each line whether it belongs to a fenced code block."""
+    opened_by = ""
+    for line in lines:
+        fence = FENCE_RE.fullmatch(line)
+        yield bool(opened_by or fence)
+        if not fence:
+            continue
+        alone = not fence["item"] and not fence["language"].strip()
+        if not opened_by:
+            opened_by = fence["marker"]
+        elif alone and fence["marker"].startswith(opened_by):
+            opened_by = ""
 
-    for skill_file in skill_files:
-        rel_path = str(skill_file.relative_to(root))
-        folder_slug = skill_file.parent.name
-        text = skill_file.read_text(encoding="utf-8")
-        meta, body = parse_frontmatter(text)
-        if meta is None:
-            findings.append(
-                {
-                    "rule": "frontmatter-invalid",
-                    "path": rel_path,
-                    "line": 1,
-                    "message": "missing or malformed YAML frontmatter",
-                }
-            )
+
+def check_entry(document: Document) -> Iterator[Finding]:
+    """Check the frontmatter of a skill or an agent, and what that kind of file has to hold."""
+    fields, broken_line = parse_frontmatter(document.text)
+    if broken_line:
+        message = "missing or malformed YAML frontmatter"
+        yield Finding("frontmatter-invalid", document.path, broken_line, message)
+    elif document.path.startswith("skills/"):
+        yield from check_skill(document, fields)
+    else:
+        yield from check_agent(document, fields)
+
+
+def check_skill(document: Document, fields: Mapping[str, Field]) -> Iterator[Finding]:
+    """Check a skill's name, description and sections."""
+    name = fields.get("name", NO_FIELD)
+    description = fields.get("description", NO_FIELD)
+    folder = document.path.split("/")[1]
+    if not SLUG_RE.fullmatch(name.text):
+        message = f"invalid skill name '{name.text}'; expected lowercase kebab-case"
+        yield Finding("skill-name-format", document.path, name.line, message)
+    if name.text != folder:
+        message = f"frontmatter name '{name.text}' does not match folder '{folder}'"
+        yield Finding("skill-name-mismatch", document.path, name.line, message)
+    if len(description.text) < 25:
+        message = "description must clearly state when the skill applies (at least 25 chars)"
+        yield Finding("skill-description-short", document.path, description.line, message)
+    body = FRONTMATTER_RE.sub("", document.text, count=1)
+    written = {line.text.rstrip() for line in markdown_lines(body) if not line.in_code}
+    for heading in REQUIRED_SECTIONS:
+        if heading not in written:
+            message = f"missing required section '{heading}'"
+            yield Finding("skill-section-missing", document.path, 1, message)
+
+
+def check_agent(document: Document, fields: Mapping[str, Field]) -> Iterator[Finding]:
+    """Check a subagent's name, description and tools."""
+    name = fields.get("name", NO_FIELD)
+    description = fields.get("description", NO_FIELD)
+    tools = fields.get("tools", NO_FIELD)
+    stem = posixpath.basename(document.path)[: -len(".md")]
+    if name.text != stem or not SLUG_RE.fullmatch(name.text):
+        message = f"agent frontmatter name '{name.text}' must match filename stem '{stem}'"
+        yield Finding("agent-name-mismatch", document.path, name.line, message)
+    if len(description.text) < 20:
+        message = "agent description must be at least 20 chars"
+        yield Finding("agent-description-short", document.path, description.line, message)
+    if not tools.value:
+        message = "agent frontmatter must declare 'tools'"
+        yield Finding("agent-tools-missing", document.path, tools.line, message)
+
+
+def parse_frontmatter(text: str) -> tuple[dict[str, Field], int]:
+    """Read the `key: value` fields that a file opens with.
+
+    The number is that of the first line that YAML would refuse, or 0. A value in quotes or in
+    brackets has to end on the line it starts on, and what a nested field holds is not checked.
+    """
+    block = FRONTMATTER_RE.match(text)
+    if not block:
+        return {}, 1
+    fields: dict[str, Field] = {}
+    key = ""
+    for number, line in enumerate(block[1].splitlines(), 2):
+        if match := FIELD_RE.fullmatch(line):
+            key, kind = match["key"], str(match.lastgroup)
+            fields[key] = Field(kind, match[kind].strip(), number)
+        elif line.strip() and not line.lstrip().startswith("#"):
+            longer = add_line(fields.get(key, NO_FIELD), line)
+            if longer is None:
+                return fields, number
+            fields[key] = longer
+    return fields, 0
+
+
+def add_line(field: Field, line: str) -> Field | None:
+    """Add an indented line to the field above it, or return None when it cannot stand there."""
+    kind = field.kind
+    if kind == "nested" and not field.value and not NESTED_RE.fullmatch(line):
+        kind = "plain"  # a text can start on the line below its key
+    if kind not in BELOW or not BELOW[kind].fullmatch(line):
+        return None
+    return Field(kind, f"{field.value} {line.strip()}".strip(), field.line)
+
+
+def check_index(readme: Document, entries: Iterable[str]) -> Iterator[Finding]:
+    """Check that README.md links every skill and every agent, so nothing ships unlisted."""
+    linked = {link.path for link in local_links(readme)}
+    for entry in entries:
+        if entry not in linked:
+            message = f"README.md does not link {entry}"
+            yield Finding("readme-entry-missing", readme.path, 0, message)
+
+
+def check_secrets(root: Path, path: Path) -> Iterator[Finding]:
+    """Find tokens and private keys on every line of a file, whatever its type."""
+    name = path.relative_to(root).as_posix()
+    text = path.read_bytes().decode("utf-8", errors="replace")
+    for number, line in enumerate(text.splitlines(), 1):
+        if secret := SECRET_RE.search(line):
+            message = f"secret-like token matched ({secret[0][:12]}...)"
+            yield Finding("secret-pattern", name, number, message)
+
+
+def check_prose(document: Document) -> Iterator[Finding]:
+    """Find dashes and filler words outside code blocks."""
+    for line in document.lines:
+        if line.in_code:
+            continue
+        if DASH_RE.search(line.text):
+            message = "contains an em or en dash; use plain punctuation"
+            yield Finding("no-em-en-dash", document.path, line.number, message)
+        if filler := FILLER_RE.search(line.prose):
+            message = f"contains banned filler word '{filler[0]}'"
+            yield Finding("banned-filler", document.path, line.number, message)
+
+
+def check_links(root: Path, document: Document) -> Iterator[Finding]:
+    """Find links that leave the repository or lead to nothing."""
+    for link in local_links(document):
+        if link.path.split("/")[0] in {"", ".."}:
+            message = f"link escapes repository root: {link.target}"
+        elif not os.path.exists(root / link.path):  # Path.exists can raise on an impossible name
+            message = f"broken local link: {link.target}"
         else:
-            name = meta.get("name", "")
-            desc = meta.get("description", "")
-            if not SLUG_RE.match(name):
-                findings.append(
-                    {
-                        "rule": "skill-name-format",
-                        "path": rel_path,
-                        "line": 2,
-                        "message": f"invalid skill name '{name}'; expected lowercase kebab-case",
-                    }
-                )
-            if name != folder_slug:
-                findings.append(
-                    {
-                        "rule": "skill-name-mismatch",
-                        "path": rel_path,
-                        "line": 2,
-                        "message": f"frontmatter name '{name}' does not match folder '{folder_slug}'",
-                    }
-                )
-            if len(desc) < 25:
-                findings.append(
-                    {
-                        "rule": "skill-description-short",
-                        "path": rel_path,
-                        "line": 3,
-                        "message": "description must clearly state when the skill applies (at least 25 chars)",
-                    }
-                )
-            for heading in REQUIRED_SKILL_SECTIONS:
-                if heading not in body:
-                    findings.append(
-                        {
-                            "rule": "skill-section-missing",
-                            "path": rel_path,
-                            "line": 1,
-                            "message": f"missing required section '{heading}'",
-                        }
-                    )
-        check_markdown_text(rel_path, text, findings)
-        check_local_links(root, skill_file, text, findings)
-        examples_checked += check_examples(root, skill_file.parent, findings)
-
-    for agent_file in agent_files:
-        rel_path = str(agent_file.relative_to(root))
-        stem = agent_file.stem
-        text = agent_file.read_text(encoding="utf-8")
-        meta, _ = parse_frontmatter(text)
-        if meta is None:
-            findings.append(
-                {
-                    "rule": "frontmatter-invalid",
-                    "path": rel_path,
-                    "line": 1,
-                    "message": "missing or malformed YAML frontmatter",
-                }
-            )
-        else:
-            name = meta.get("name", "")
-            desc = meta.get("description", "")
-            tools = meta.get("tools", "")
-            if name != stem or not SLUG_RE.match(name):
-                findings.append(
-                    {
-                        "rule": "agent-name-mismatch",
-                        "path": rel_path,
-                        "line": 2,
-                        "message": f"agent frontmatter name '{name}' must match filename stem '{stem}'",
-                    }
-                )
-            if len(desc) < 20:
-                findings.append(
-                    {
-                        "rule": "agent-description-short",
-                        "path": rel_path,
-                        "line": 3,
-                        "message": "agent description must be at least 20 chars",
-                    }
-                )
-            if not tools.strip():
-                findings.append(
-                    {
-                        "rule": "agent-tools-missing",
-                        "path": rel_path,
-                        "line": 4,
-                        "message": "agent frontmatter must declare 'tools'",
-                    }
-                )
-        check_markdown_text(rel_path, text, findings)
-        check_local_links(root, agent_file, text, findings)
-
-    for doc_name in ("README.md", "METHODOLOGY.md", "CONTRIBUTING.md", "SECURITY.md", "CHANGELOG.md"):
-        doc_path = root / doc_name
-        if doc_path.is_file():
-            text = doc_path.read_text(encoding="utf-8")
-            check_markdown_text(doc_name, text, findings)
-            check_local_links(root, doc_path, text, findings)
-
-    check_readme_index(root, skill_files, agent_files, findings)
-
-    return {
-        "root": str(root),
-        "skills_checked": len(skill_files),
-        "agents_checked": len(agent_files),
-        "examples_checked": examples_checked,
-        "findings": findings,
-        "ok": len(findings) == 0,
-    }
+            continue
+        yield Finding("broken-link", document.path, link.line, message)
 
 
-def main(argv: list[str] | None = None) -> int:
+def local_links(document: Document) -> Iterator[Link]:
+    """Yield the links to files, leaving out web addresses, anchors and anything shown as code."""
+    folder = posixpath.dirname(document.path)
+    for line in document.lines:
+        for match in LINK_RE.finditer(line.prose):
+            target = LINK_TITLE_RE.sub("", match[1]).strip().strip("<>")
+            path = unquote(target.split("#", 1)[0])
+            if path and not WEB_ADDRESS_RE.match(target):
+                yield Link(line.number, target, posixpath.normpath(posixpath.join(folder, path)))
+
+
+def check_example(root: Path, path: Path) -> Iterator[Finding]:
+    """Check that a reference example is valid Python."""
+    name = path.relative_to(root).as_posix()
+    try:
+        ast.parse(path.read_bytes(), filename=name)
+    except (SyntaxError, ValueError) as error:  # ValueError: a NUL byte, on older Pythons
+        message = f"reference example does not parse: {type(error).__name__}"
+        yield Finding("example-syntax", name, getattr(error, "lineno", None) or 0, message)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Describe the command line."""
     parser = argparse.ArgumentParser(
         prog="validate.py",
-        description="Validate Agent Skills, subagent specs, reference examples, local links, and prose rules.",
+        description="Validate Agent Skills, subagent specs, reference examples, local links, "
+        "and prose rules.",
     )
     parser.add_argument(
         "--root",
@@ -353,37 +396,25 @@ def main(argv: list[str] | None = None) -> int:
         default=Path(__file__).resolve().parent.parent,
         help="Repository root directory (default: parent of scripts/).",
     )
-    parser.add_argument(
-        "--json",
-        action="store_true",
-        help="Emit machine-readable JSON output.",
-    )
-    parser.add_argument(
-        "--version",
-        action="version",
-        version=f"validate.py {__version__}",
-    )
-    args = parser.parse_args(argv)
+    parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON output.")
+    parser.add_argument("--version", action="version", version=f"validate.py {__version__}")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Validate one repository, print the report and return the exit code."""
+    args = build_parser().parse_args(argv)
     root = args.root.resolve()
     if not root.is_dir():
         print(f"error: root directory does not exist: {root}", file=sys.stderr)
         return 2
-
-    report = validate_repo(root)
-    if args.json:
-        print(json.dumps(report, indent=2))
-    else:
-        for item in report["findings"]:
-            print(f"FAIL [{item['rule']}] {item['path']}:{item['line']}: {item['message']}")
-        if report["ok"]:
-            print(
-                f"PASS: {report['skills_checked']} skills and "
-                f"{report['agents_checked']} agents validated with 0 findings "
-                f"({report['examples_checked']} reference examples parsed)"
-            )
-        else:
-            print(f"FAIL: {len(report['findings'])} finding(s) in {root}")
-    return 0 if report["ok"] else 1
+    try:
+        report = validate_repo(root)
+    except OSError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    print(report.as_json() if args.json else report.as_text())
+    return 0 if report.ok else 1
 
 
 if __name__ == "__main__":

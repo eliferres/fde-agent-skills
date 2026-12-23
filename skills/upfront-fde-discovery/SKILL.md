@@ -63,7 +63,7 @@ This example shows one made-up question from a six-question discovery pass. It l
 ```markdown
 ## Question 3 of 6
 **Which date decides the invoice month: the ship date or the order date?**
-Why it matters: 14 February orders shipped in March.
+Why it matters: 14 orders from February shipped in March.
 Today: the spreadsheet uses the order date.
 Recommended: the ship date, to match when the goods left.
 Answer: ______

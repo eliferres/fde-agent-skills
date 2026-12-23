@@ -26,9 +26,8 @@ Every schema change should be parsed mechanically, paired with a tested undo scr
 3. **Require an explicit cleanup header on destructive changes.** Any migration that deletes or reshapes data must open (before the first SQL statement) with a `-- Clean-up:` comment stating where affected data moved, which readers changed, and why the removal is safe.
 4. **No top-level transaction control inside files.** Forbid bare `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, and `START TRANSACTION` in migration and undo files so the apply runner controls the single transaction cleanly.
 5. **Prove undo round-trip schema equality without superuser rights.** In CI, spin up an empty database owned by a non-superuser role (matching managed Postgres like Supabase), apply all base migrations, capture `pg_dump --schema-only`, apply the PR's migrations, run their undo scripts in reverse order, capture `pg_dump --schema-only` again, and fail the PR if the two dumps differ by even one line.
-6. **Least-privilege roles and server-side redaction.** Create task-scoped roles (read-only feeds, specific write jobs, web reader) instead of sharing an admin login. Enforce row visibility via RLS and strip restricted fields (such as revenue, margin, or salary) inside server-side views or `SECURITY DEFINER` functions with `SET search_path = pg_catalog, public` before any payload leaves the database.
+6. **Least-privilege roles and server-side redaction.** Create task-scoped roles (read-only feeds, specific write jobs, web reader) instead of sharing an admin login. Enforce row visibility via RLS, and strip restricted fields (such as revenue, margin, or salary) before any payload leaves the database: grant the reader the allowed columns only, and create each view over the table `WITH (security_invoker = true)` (Postgres 15+). A plain view and a `SECURITY DEFINER` function run with the rights of their owner and skip the row policies of the caller. Where you need one, write the row filter into it again.
 7. **Monotonic migration timestamps.** Allocate migration timestamps through a single locked allocator or timestamp check so parallel branches never collide on migration order.
-
 8. **Split changes into two classes.** Every migration is either add-only (a new table, a new nullable column, or a new index) or reshape (a drop, a type change, a rewrite, or a data update). Label every migration with its class, and require a `-- Clean-up:` line, a backup, and the owner's yes for any reshape.
 9. **Test first, then apply the same bytes on live.** Record the SHA-256 hash of the migration file when it passes on the test copy. The live apply refuses any file whose hash differs.
 10. **Read back inside the transaction.** After the statements run and before the commit, query the catalog for what the migration claims. Roll back on any mismatch.
@@ -57,12 +56,14 @@ An undo file must:
 ### 3. Run the three-stage verification gate
 
 1. **Static parse:** Parse both the migration and its undo file; reject syntax errors, forbidden transaction statements, or missing `-- Clean-up:` lines.
-2. **Round-trip proof:** Apply base -> dump schema A -> apply new migration(s) -> apply undo(s) newest-first -> dump schema B -> assert `diff(A, B) == empty`.
+2. **Round-trip proof:** Apply base -> dump schema A -> apply new migration(s) -> apply undo(s) newest-first -> dump schema B -> assert `diff(A, B) == empty`. Give both dumps the same `--restrict-key`, because recent versions of `pg_dump` otherwise write a random key into each file.
 3. **Staging then live:** Apply to staging first, verify affected views, roles, and live queries, then apply to production through the tested apply command (never ad-hoc console edits).
 
 ### 4. Harden access and performance
 
-- Every `SECURITY DEFINER` function explicitly sets `SET search_path = ''` (or pinned schemas) and validates caller role via `auth.uid()` / `current_user`.
+- Every `SECURITY DEFINER` function sets `search_path = ''` and names each object with its schema (or pins trusted schemas, with `pg_temp` last).
+- Such a function validates its caller via `auth.uid()` on Supabase, or via `session_user` for a direct login. Inside it, `current_user` is the owner of the function, not the caller.
+- Build an index on a table in use with `CREATE INDEX CONCURRENTLY`, because a plain `CREATE INDEX` blocks writes until it is done. It cannot run inside a transaction, so give it a file of its own that the runner applies outside one, and check `pg_index.indisvalid` afterwards.
 - Preserve grants when rebuilding transformed views or dbt models (use in-place replacement patterns instead of `DROP ... CASCADE` that silently wipes permissions).
 - In CI test databases with many small queries, consider `SET jit = off` to avoid JIT compilation overhead slowing down SQL test suites.
 
@@ -103,7 +104,6 @@ Two changes to a `billing.invoices` table arrive in one week. The first adds a n
 - Automated `up -> undo` schema diff on a non-superuser Postgres database returns zero differences.
 - Any new role has only the minimum required `USAGE`, `SELECT`, `INSERT`, or `UPDATE` grants.
 - Any new table exposed to web clients has RLS enabled and tested for both authorized and unauthorized roles.
-
 - Every migration carries an add-only or reshape label.
 - The live apply refuses any file whose SHA-256 hash differs from the hash recorded on the test copy.
 - A failed read-back rolls the transaction back and leaves the schema unchanged.

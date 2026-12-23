@@ -22,7 +22,6 @@ Automate the deterministic 85% to 90%, route the uncertain 10% to 15% into one s
 4. **Authenticate every human decision.** Verify webhook signatures (for example Slack HMAC-SHA256 with timestamp replay protection within 5 minutes) and check the acting user ID against an authorized approver list before applying any state change.
 5. **Persist rulings as learned rules.** When a reviewer resolves an exception ("Always classify vendor X as Software Hosting" or "Ignore fee code Y"), offer a one-click option to save the ruling to a `learned_rules` table scoped by entity and key so future runs handle that case deterministically.
 6. **Guard against approval-card forgery.** Strip or reject invisible Unicode controls, control characters, and line-drawing borders in untrusted fields before rendering an approval card so external text cannot spoof a button or status line.
-
 7. **Include four required fields on every held item.** Every hold states what the item is, why it stopped, what the job will do if approved, and who can decide. Fix any hold that lacks one of these four fields before sending it.
 8. **Separate buttons that mark from buttons that write.** A mark button (seen, assign to me, snooze) updates the hold row only and acts at once. A write button (approve, approve and save rule) states its effect in its label, passes verification and the approver list check, and runs through the idempotent write path.
 9. **Keep saved rules visible.** Every saved rule records its scope, its author, and the hold it came from, and lets a person turn it off at any time. Each run's summary states how many items saved rules cleared.
@@ -75,7 +74,9 @@ Every approval message sent to a human must fit on one phone screen and answer f
 - **What paused:** Plain-English description and exact source identifier.
 - **Why it paused:** Exact rule or threshold triggered (for example "Amount is 34% above 90-day vendor average").
 - **Proposed action:** Exact target system and field values if approved.
-- **Buttons:** `Approve once`, `Approve + save rule`, or `Hold / Skip`.
+- **Who decides:** The person or the role that may approve it.
+
+The buttons come last (see step 5).
 
 ### 4. Process the callback safely
 
@@ -94,7 +95,7 @@ Every card button is one of two kinds, mark or write. The handler runs different
 | Button | Kind | What happens |
 | --- | --- | --- |
 | Seen, Assign to me, Snooze 1 day | mark | Updates the hold row only. |
-| Approve once | write | Verified and authorised, then the idempotent write path. |
+| Approve once | write | Verified and authorized, then the idempotent write path. |
 | Approve + save rule | write | As above, plus one `learned_rules` row in the same transaction. |
 | Reject | mark | Closes the hold with a note. Nothing is written to the target system. |
 
@@ -117,7 +118,6 @@ Who decides: accounts payable lead
 - An invalid or replayed webhook signature returns HTTP 401 and changes zero rows.
 - Double-clicking Approve applies the action at most once.
 - Choosing `Approve + save rule` causes the next run with the same key to clear automatically without paging a human.
-
 - The job refuses to send any hold that lacks one of the four required fields.
 - A mark button updates the hold row only and writes nothing to the target system.
 - Each run summary states how many items saved rules cleared.

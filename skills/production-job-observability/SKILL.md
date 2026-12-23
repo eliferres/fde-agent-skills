@@ -17,13 +17,12 @@ Treat observability as a database-backed contract: record every run's open and c
 
 ## Core rules
 
-1. **Two-transaction run ledger.** Every scheduled job opens a run record (`open_run`) in its own transaction before doing work, and closes that record (`close_run`) with status, exact counts (`rows_read`, `rows_written`, `rows_held`, `duration_ms`), and a sanitized summary in a second transaction at completion. A run stuck in `running` past its SLA is immediately visible.
+1. **Two-transaction run ledger.** Every scheduled job opens a run record (`open_run`) in its own transaction before doing work, and closes that record (`close_run`) with status, exact counts (`rows_read`, `rows_written`, `rows_held`), and a sanitized summary in a second transaction at completion. A run stuck in `running` past its SLA is immediately visible.
 2. **Dead-man alerts for missed runs.** Register an expected cadence and due window (`max_gap_minutes`) for every production job in a `job_schedules` table. Run an independent heartbeat check (plus external uptime monitoring such as Sentry or Grafana alerts) that fires when a job misses its window, even if the runner itself never started.
 3. **Alert on abnormal row drops and slow runs.** Track expected floor counts or trailing rolling medians per feed. Flag runs that succeed with suspiciously low row counts (for example 0 orders on a weekday) or exceed duration ceilings.
 4. **Zero financial figures or secrets in logs.** Enforce redaction mechanically: sanitize exception summaries before persistence, and add a Postgres `CHECK` constraint on run-summary text columns rejecting currency symbols or secret token prefixes where non-finance roles can view job status.
 5. **Quiet-day suppression for human summaries.** Record every healthy run in the database and metrics backend, but suppress routine "0 items to process, all good" pings to human chat channels. Page humans only when a job fails, misses its window, surfaces a discrepancy, or requires an explicit approval.
 6. **Health checks stay isolated from business logic.** Expose a lightweight `/api/health` endpoint checking database connectivity and critical dependencies without executing heavy queries or exposing internal version details.
-
 7. **Use one meaning for each outcome.** Every job reports one of four outcomes: `good` (did all it should), `partial` (some items done, some held or failed), `failed` (stopped on an error), or `skipped` (ran and found nothing to do, or its switch is off).
 8. **Write one step row per step.** Each step of a run writes one row with its outcome and counts. Derive the run's outcome from its steps, and never type it by hand.
 9. **Send one run email a day.** Keep per-run pings suppressed and send one daily email with a fixed layout that covers every job and leads with what needs a person. The email arrives every day, so a missing email is itself a signal.
@@ -51,7 +50,7 @@ CREATE TABLE job_runs (
   rows_written    integer NOT NULL DEFAULT 0,
   rows_held       integer NOT NULL DEFAULT 0,
   summary_text    text NOT NULL DEFAULT ''
-                  CHECK (summary_text !~ '(\$|sk-|ghp_|gho_|xox[bap]-)')
+                  CHECK (summary_text !~ '[$€£¥]|\msk-|sk-(ant|proj)-|gh[oprsu]_|github_pat_|xox[bap]-')
 );
 ```
 
@@ -72,10 +71,10 @@ CREATE TABLE job_runs (
 When a run has actionable output (writes completed, exceptions held, or failures), emit one short plain-English summary with exact counts:
 
 ```text
-Customer invoicing (2026-03-02 08:00 UTC): 18 orders processed, 18 invoices confirmed, 0 duplicates, 2 held in review queue.
+Customer invoicing (2026-03-02 08:00 UTC): 20 orders read, 18 invoices confirmed, 0 duplicates, 2 held in review queue.
 ```
 
-If 0 orders were due and 0 errors occurred, log to `job_runs` and skip human notifications.
+If 0 orders were due and 0 errors occurred, log to `job_runs` and send no message. The job still gets its line in the daily email.
 
 ### 5. Record steps and derive the run outcome
 
@@ -92,7 +91,8 @@ CREATE TABLE job_run_steps (
   outcome    text NOT NULL CHECK (outcome IN ('good', 'partial', 'failed', 'skipped')),
   items_in   integer NOT NULL DEFAULT 0,
   items_out  integer NOT NULL DEFAULT 0,
-  note       text NOT NULL DEFAULT '',
+  note       text NOT NULL DEFAULT ''
+             CHECK (note !~ '[$€£¥]|\msk-|sk-(ant|proj)-|gh[oprsu]_|github_pat_|xox[bap]-'),
   PRIMARY KEY (run_id, step_no)
 );
 
@@ -109,11 +109,11 @@ GROUP BY run_id;
 
 ## Worked example
 
-Four made-up jobs ran on 2 March. The daily email leads with the one thing that needs a person and gives each job one line.
+Four made-up jobs ran on 2 March. The daily email leads with the two things that need a person and gives each job one line.
 
 ```text
 Daily run report, 2 March
-NEEDS A PERSON: 2 items held in invoicing (see the review queue)
+NEEDS A PERSON: stock sync failed; 2 items held in invoicing (see the review queue)
 
 invoicing      partial   21 read, 19 written, 2 held
 bank feed      good      140 read, 140 written
@@ -125,10 +125,9 @@ stock sync     failed    step 2 of 4 (fetch counts): the source timed out
 
 - Every production job opens and closes a `job_runs` row in two separate transactions.
 - A simulated hard crash leaves a visible `running` row caught by the dead-man monitor.
-- Attempting to write `$1,250` or a token prefix into `summary_text` is rejected by the database check constraint.
+- Attempting to write `$1,250` or a token prefix into `summary_text` or into the `note` of a step is rejected by the database check constraint.
 - Every enabled job has a configured `max_gap_minutes` row and an active alert rule verified by a test alert.
 - Routine zero-action runs log to the database without spamming Slack or email.
-
 - Every job reports one of the same four outcomes (`good`, `partial`, `failed`, or `skipped`).
 - Every step of a run writes one row in `job_run_steps`, and the run's outcome equals the outcome derived from its steps.
 - The daily email arrives on a quiet day too.

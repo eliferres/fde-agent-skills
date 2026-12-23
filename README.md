@@ -2,7 +2,7 @@
 
 Production agent skills, read-only subagent specs, and forward-deployed engineering methodology for Claude Code, OpenAI Codex, Cursor, and Antigravity.
 
-This repository holds eighteen domain-neutral skills and six drop-in subagent specs from live production systems (data warehouses, idempotent accounting automations, Postgres migrations, reconciled financial reporting, go-live control, and parallel agent orchestration). Three skills ship a runnable reference example with tests, and the repository uses zero runtime dependencies with a Python 3.9+ validator tested in CI.
+This repository holds eighteen domain-neutral skills and six drop-in subagent specs from live production systems (data warehouses, idempotent accounting automations, Postgres migrations, reconciled financial reporting, go-live control, and parallel agent orchestration). Three skills ship a runnable reference example with tests. Nothing here has a runtime dependency, and a validator for Python 3.9+ checks the whole set in CI.
 
 [![ci](https://github.com/eliferres/fde-agent-skills/actions/workflows/ci.yml/badge.svg)](https://github.com/eliferres/fde-agent-skills/actions/workflows/ci.yml)
 ![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
@@ -33,11 +33,11 @@ cd fde-agent-skills
 ./scripts/install.sh --target project --dest /path/to/your-repo
 ```
 
-Use `--mode copy` instead of the default `--mode symlink` if you prefer standalone copies that do not track this checkout.
+Use `--mode copy` instead of the default `--mode symlink` if you prefer standalone copies that do not track this checkout. The installer replaces a link of the same name and nothing else. When a file or a folder is in the way, or a folder cannot be written to, it names it, changes nothing, and exits with code 1.
 
 ## Skills included
 
-Every skill follows the open `SKILL.md` format (YAML frontmatter with concrete activation triggers, exact failure modes, rules, step-by-step protocols, SQL/JSON templates, verification checklists, and explicit boundaries).
+Every skill is a folder in the open [`SKILL.md` format](https://agentskills.io/specification), with YAML frontmatter that says when to use it. The format leaves the text free. Here every skill has the same six sections: the failure mode, the core rules, a step-by-step protocol, a worked example, a verification checklist, and the boundaries.
 
 | Skill | Problem it solves |
 | --- | --- |
@@ -47,7 +47,7 @@ Every skill follows the open `SKILL.md` format (YAML frontmatter with concrete a
 | [`financial-reconciliation-discipline`](skills/financial-reconciliation-discipline/SKILL.md) | Enforces one system of record per domain, canonical master-key joins, single cutoff timestamps, source completeness sweeps, and independent second-source tie-outs. |
 | [`safe-spreadsheet-writes`](skills/safe-spreadsheet-writes/SKILL.md) | Protects shared Google Sheets with single-writer claims, ID/header lookup, pre-write snapshots, single-field update masks, formula protection, and full post-write cell diffs. |
 | [`fresh-read-only-reviewer`](skills/fresh-read-only-reviewer/SKILL.md) | Separates maker from checker with a fresh read-only reviewer that runs real outputs first, reads diffs second, cites exact `file:line` proof, and caps at two rounds. |
-| [`two-layer-agent-orchestration`](skills/two-layer-agent-orchestration/SKILL.md) | Scales parallel AI coding sessions using isolated git worktrees and a zero-token `fcntl.flock` CLI for merge locks, monotonic migration timestamps, and compact JSON state. |
+| [`two-layer-agent-orchestration`](skills/two-layer-agent-orchestration/SKILL.md) | Scales parallel AI coding sessions using isolated git worktrees and the design of a zero-token `fcntl.flock` CLI for merge locks, monotonic migration timestamps, and compact JSON state. |
 | [`upfront-fde-discovery`](skills/upfront-fde-discovery/SKILL.md) | Runs client engagements through Questions -> Plan -> Live: search before asking, one structured discovery sitting, visual-first specs, and build-switched-off delivery. |
 | [`production-job-observability`](skills/production-job-observability/SKILL.md) | Replaces silent cron failures with two-transaction run ledgers, dead-man missed-run alerts, database-enforced log redaction, and quiet-day summary suppression. |
 | [`plain-english-engineering-comms`](skills/plain-english-engineering-comms/SKILL.md) | Enforces answer-first updates, unmet-work-first status reports, strongest-counter rigor, five-line decision cards, and an anti-AI-filler edit pass. |
@@ -56,7 +56,7 @@ Every skill follows the open `SKILL.md` format (YAML frontmatter with concrete a
 | [`source-sweep-before-figures`](skills/source-sweep-before-figures/SKILL.md) | Reads every system that holds a fact and reconciles the differences before a plan states a figure. |
 | [`fact-checked-drafts`](skills/fact-checked-drafts/SKILL.md) | Attaches a claim-and-confidence block to an email or memo draft, works every claim to High, and cuts what cannot be verified. |
 | [`read-only-system-integration`](skills/read-only-system-integration/SKILL.md) | Proves a new connection with one read, names the account it reaches, grants least privilege, and keeps writes out of interactive sessions. |
-| [`drop-folder-ingestion`](skills/drop-folder-ingestion/SKILL.md) | Reads each dropped file once by checksum in a fixed order, holds any file with the wrong shape, and offers a count-only dry run. |
+| [`drop-folder-ingestion`](skills/drop-folder-ingestion/SKILL.md) | Reads each dropped file once by checksum in a fixed order, holds any file with the wrong shape, and offers a dry run that writes nothing. |
 | [`executive-decision-briefs`](skills/executive-decision-briefs/SKILL.md) | Puts a choice on two pages: options side by side, the cost, what we accept, when the other option wins, and what to confirm. |
 | [`session-handover-at-limits`](skills/session-handover-at-limits/SKILL.md) | Saves state, a one-line pickup, and per-thread status so work survives a context, usage, or account limit. |
 
@@ -72,7 +72,7 @@ Three skills ship a small runnable example in an `examples/` folder inside the s
 
 ## Subagent templates
 
-Six clean, portable agent specifications live under `agents/` and pair directly with the skills above:
+Six portable agent specifications live under `agents/` and pair with the skills above:
 
 | Agent | Role | Access |
 | --- | --- | --- |
@@ -105,16 +105,17 @@ python3 scripts/validate.py --json
 python3 -m unittest discover -s tests -v
 ```
 
-Exit codes: `0` clean, `1` validation findings, `2` usage or path error.
+Exit codes: `0` clean, `1` validation findings, `2` usage error or a file that cannot be read.
 
 ## Companion CLI tools
 
-These skills pair with the standalone, zero-dependency CLI tools on [github.com/eliferres](https://github.com/eliferres), including [claude-code-guardrails](https://github.com/eliferres/claude-code-guardrails), [agent-eval-harness](https://github.com/eliferres/agent-eval-harness), [surface-audit](https://github.com/eliferres/surface-audit), [approval-wall](https://github.com/eliferres/approval-wall), [codex-hook-bridge](https://github.com/eliferres/codex-hook-bridge), and [session-continuity](https://github.com/eliferres/session-continuity).
+These skills pair with the standalone, zero-dependency CLI tools on [github.com/eliferres](https://github.com/eliferres), including [claude-code-guardrails](https://github.com/eliferres/claude-code-guardrails), [agent-eval-harness](https://github.com/eliferres/agent-eval-harness), [eval-alarm](https://github.com/eliferres/eval-alarm), [surface-audit](https://github.com/eliferres/surface-audit), [approval-wall](https://github.com/eliferres/approval-wall), and [codex-hook-bridge](https://github.com/eliferres/codex-hook-bridge).
 
 ## Limitations
 
 - Skills instruct agents; they are not hard enforcement by themselves. Pair them with mechanical CI checks, database constraints, and deterministic pre-execution hooks for safety-critical boundaries.
 - Subagent YAML `tools` lists follow Claude Code conventions and may need light adaptation for other agent runtimes.
+- The validator reads frontmatter line by line and is no full YAML parser. Text in quotes or in brackets has to end on the line it starts on, and what stands in brackets or inside a nested field is not checked.
 - SQL examples target Postgres 15+ (and managed Postgres such as Supabase); syntax for identity columns or `CHECK` regexes differs in MySQL or SQLite.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) to propose fixes or new skills. Released under the [MIT License](LICENSE).
