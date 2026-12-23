@@ -58,13 +58,14 @@ from pathlib import Path
 
 @contextlib.contextmanager
 def advisory_lock(lock_path: Path) -> Iterator[None]:
-    """Hold a lock that one process at a time can take. Closing the file gives it back."""
+    """Hold a lock that one process at a time can take, and give it back at the end."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         yield
     finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)  # a forked child keeps the file open after the close
         os.close(fd)
 ```
 

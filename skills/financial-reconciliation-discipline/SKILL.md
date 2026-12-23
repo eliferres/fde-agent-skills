@@ -75,7 +75,7 @@ JOIN LATERAL (
   SELECT p.account_id
   FROM ledger_lines p
   WHERE p.vendor_id = cur.vendor_id AND p.period = '2026-02'
-  ORDER BY p.posted_at DESC
+  ORDER BY p.posted_at DESC NULLS LAST   -- NULL: not posted yet
   LIMIT 1
 ) prev ON true
 WHERE cur.period = '2026-03' AND cur.account_id IS DISTINCT FROM prev.account_id;

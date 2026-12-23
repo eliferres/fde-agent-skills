@@ -40,7 +40,7 @@ CREATE TABLE external_writes (
   target_system     text NOT NULL,
   source_entity_id  text NOT NULL,
   step_name         text NOT NULL,
-  status            text NOT NULL CHECK (status IN ('pending', 'confirmed', 'failed', 'held')),
+  status            text NOT NULL CHECK (status IN ('pending', 'confirmed', 'failed', 'held', 'cleared')),
   external_id       text,
   payload_sha256    text NOT NULL,
   error_summary     text,
@@ -64,11 +64,12 @@ For split orders or partial shipments, include the immutable shipment or documen
 
 ### 3. Execute the three-phase write cycle
 
-1. **Claim:** Attempt `INSERT ... ON CONFLICT (idempotency_key) DO NOTHING RETURNING id`. If it returns an id, proceed to the remote call. If it returns nothing, read the existing row and take the first case that fits:
+1. **Claim:** Attempt `INSERT ... ON CONFLICT (idempotency_key) DO NOTHING RETURNING id`. If it returns an id, search the target system (rules 7 and 8): a record with one of the keys confirms the row, a twin sets it to `held`, and otherwise proceed to the remote call. If it returns nothing, read the existing row and take the first case that fits:
    - `payload_sha256` differs from the stored hash: stop and hold for human review (source data changed after an earlier attempt).
    - The row is `confirmed`: skip cleanly and log as already completed.
-   - The row is `pending`: query the target system by external reference first. If the object exists remotely, record its `external_id` and update status to `confirmed`. If it genuinely does not exist, escalate or require explicit reconciliation rather than blindly inserting a second time.
-   - The row is `failed` or `held`: write nothing until a person clears it.
+   - The row is `pending`: query the target system by external reference first. If the object exists remotely, record its `external_id` and update status to `confirmed`. If it genuinely does not exist, set the row to `held` rather than blindly inserting a second time.
+   - The row is `failed` or `held`: write nothing until a person clears it. The person looks in the target system, then sets the row to `confirmed` with the `external_id` found there, or to `cleared` with the hash of the payload that may go out.
+   - The row is `cleared`: set it to `pending` with `UPDATE ... WHERE id = $1 AND status = 'cleared'`, and proceed to the remote call only if that changed one row.
 2. **Call and read back:** Call the external API. Verify the returned ID and key totals match the planned payload.
 3. **Confirm:** Update the journal row to `confirmed` with `external_id` and `confirmed_at = now()`.
 
