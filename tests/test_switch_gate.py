@@ -457,6 +457,10 @@ class TestCommand(GateTest):
         self.db = self.write("notes.db", "This is no database. " * 100)
         message = f"error: {self.db}: file is not a database\n"
         self.assertEqual(self.command("status"), (2, "", message))
+        self.db = self.root / "loop.db"
+        self.db.symlink_to(self.db.name)
+        message = f"error: {self.db}: unable to open database file\n"
+        self.assertEqual(self.turn_on(), (2, "", message))
 
 
 if __name__ == "__main__":

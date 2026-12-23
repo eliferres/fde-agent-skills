@@ -433,7 +433,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     # Only a switch-on creates a store. At a wrong path, `off` would stop nothing and look fine.
     mode = "rwc" if args.cmd == "on" else "rw"
-    store = f"{args.db.resolve().as_uri()}?mode={mode}"
+    store = f"{args.db.absolute().as_uri()}?mode={mode}"
     try:
         with contextlib.closing(sqlite3.connect(store, uri=True)) as conn:
             args.run(conn, args)
