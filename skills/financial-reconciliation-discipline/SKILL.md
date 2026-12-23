@@ -27,7 +27,6 @@ Every figure an operator or controller reads must trace back to one named system
 6. **Audit the full source universe before trusting legacy sheets.** When rebuilding a report, list every active account, store, channel, and fee type from the raw APIs first. Legacy spreadsheets routinely omit newer ad accounts, fee codes, or refund categories.
 7. **Separate base cost from landed costs.** In unit economics and costing masters, keep base supplier cost, freight, duties/tariffs, and packaging in separate columns so margin shifts remain diagnosable.
 8. **Label unverified figures explicitly.** Mark any figure not yet tied to its primary source as `inference` or `estimated`. Never mix audited actuals and estimates without clear visual separation.
-
 9. **Replicate the prior period's treatment.** Before classifying an item, check how the prior period treated the same kind of item from the same vendor and match it. Only the controller changes a treatment, and every change records a written reason and date.
 10. **Flag, never move silently.** When a figure looks wrong, do not reclassify, net, or adjust it quietly. Raise a flag with the evidence and the proposed correction, and leave the books unchanged until a person approves.
 
@@ -58,7 +57,7 @@ Every delivered report or pipeline ships with automated tie-out checks:
 
 - **Completeness checks:** Every expected store, channel, and ad account is present for the period.
 - **Ledger tie-out:** Report subtotals (gross sales, refunds, fees, ad spend, COGS, net income) equal the source ledger within declared tolerance (typically `$0.00` or `$0.01` rounding).
-- **Zero-cost & sign checks:** Flag any sold SKU with zero unit cost, any expense with positive sign, or any negative inventory count.
+- **Zero-cost & sign checks:** Flag any sold SKU with zero unit cost, any expense with the wrong sign, or any negative inventory count.
 - **Lineage notes:** Attach source formula or query provenance notes to reconciled cells so any controller can audit how a cell was built in seconds.
 
 ### 4. Backtest forecasts against actuals
@@ -67,7 +66,7 @@ Before trusting a manual or statistical forecast model, backtest prior forecasts
 
 ### 5. Check treatment against the prior period
 
-This query lists every line whose account differs from the same vendor's account in the prior period. Each row is a flag for the controller, not a change.
+This query lists every line whose account differs from the one on the same vendor's latest line in the prior period. A missing account counts as a different one. Each row is a flag for the controller, not a change.
 
 ```sql
 SELECT cur.vendor_id, cur.doc_id, prev.account_id AS prior_account, cur.account_id AS current_account
@@ -79,7 +78,7 @@ JOIN LATERAL (
   ORDER BY p.posted_at DESC
   LIMIT 1
 ) prev ON true
-WHERE cur.period = '2026-03' AND cur.account_id <> prev.account_id;
+WHERE cur.period = '2026-03' AND cur.account_id IS DISTINCT FROM prev.account_id;
 ```
 
 ## Worked example
@@ -102,7 +101,6 @@ TIE-OUT  March card spend: ledger 8,214.55 = card statement 8,214.55 (difference
 - 100% of raw fee types and active ad accounts in the period are mapped or explicitly listed as excluded with a reason.
 - Automated tie-out assertions run and pass with exact pass counts recorded (zero silent skips).
 - Every remaining variance has a named root cause and owner.
-
 - Every change of treatment from the prior period lists a reason and an approver.
 - Every reclassification, netting, or adjustment carries a flag and an approval.
 

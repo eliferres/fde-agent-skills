@@ -47,7 +47,7 @@ Use one deterministic scoring rubric so merge gates stay unambiguous:
 
 - Start at `10/10`. Subtract `3` per `MUST-FIX`, subtract `1` per `SHOULD-FIX`.
 - `VERDICT: SHIP <X>/10` requires score `>= 8` and `0` `MUST-FIX` items.
-- `VERDICT: FIX THEN SHIP <X>/10` when fixable `MUST-FIX` defects exist.
+- `VERDICT: FIX THEN SHIP <X>/10` when fixable `MUST-FIX` defects exist or the score is below `8`.
 - `VERDICT: STOP <X>/10` when the approach itself violates safety boundaries or core requirements.
 
 ```text
@@ -69,7 +69,7 @@ VERIFIED
 
 ### 4. Validate the reviewer itself with planted-fault benchmarks
 
-Do not assume a reviewer prompt works. Periodically run blind benchmarks with real planted bugs (off-by-one totals, missing idempotency checks, dropped auth checks, broken undo scripts) alongside clean control PRs. Measure both recall (planted faults caught) and precision (clean PRs passing at 9 to 10/10 without false alarms).
+Do not assume a reviewer prompt works. Periodically run blind benchmarks with real planted bugs (off-by-one totals, missing idempotency checks, dropped auth checks, broken undo scripts) alongside clean control PRs. Measure both recall (planted faults caught) and false alarms (clean PRs that score below 9/10).
 
 ## Worked example
 

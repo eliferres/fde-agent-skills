@@ -12,17 +12,16 @@ Unprotected background jobs fail in two costly ways when calling external APIs:
 1. A job times out after the remote API accepted the write, then the runner auto-retries and creates duplicate invoices, bills, emails, or charges.
 2. A partial multi-step pipeline (create invoice -> send email -> archive PDF -> tag ERP order) crashes mid-way and leaves systems permanently out of sync with no record of which side effects already landed.
 
-Separating execution from judgment prevents both. Every external side effect gets a deterministic key recorded in your own database before the remote API call runs, and write jobs never blind-retry.
+A write journal prevents both. Every external side effect gets a deterministic key recorded in your own database before the remote API call runs, and write jobs never blind-retry.
 
 ## Core rules
 
-1. **Journal before write.** Insert a row into an append-only write journal with a deterministic `idempotency_key` before calling the external API. Never rely solely on an in-memory set or log file.
+1. **Journal before write.** Insert a row into a durable write journal with a deterministic `idempotency_key` before calling the external API. Never rely solely on an in-memory set or log file.
 2. **Disable blind retries on write jobs.** Set `maxAttempts = 1` (or equivalent zero-retry config) on every job that mutates external state. Read-only ingestion feeds may retry; write jobs must reconcile instead of blindly replaying.
 3. **Verify unconfirmed keys before acting.** If a prior run left a journal row in `pending` state (crash between insert and confirmation), query the external API by deterministic reference or memo before deciding whether to write or mark confirmed.
 4. **Confirm via API read-back.** After creating or updating an external record, read the record back (or verify the returned immutable ID, line count, and total) before marking the journal row `confirmed`.
 5. **Isolate each side effect.** In a multi-step pipeline (invoice, email, PDF archive, ERP tag, tracker row), give each step its own deterministic key derived from `(workflow, source_entity_id, step_name)`. Re-running after a partial failure completes only the unfinished steps.
 6. **Build switched off.** Every new write job ships with its execution switch set to off in config or database state. Prove dry-run output against real production reads before enabling live writes.
-
 7. **Look before create, by every key the record has.** Before creating a remote record, search the target system by each identifier the record carries (your own reference, the document number, and the source order id). Never match by amount alone, because two real records can share an amount.
 8. **Hold twins for review.** When the search finds a remote record with the same counterparty, amount, and date that carries no key to tell it apart from the planned record, hold both for a person and create nothing.
 9. **Run a daily one-to-one scan.** Once a day, compare the journal with the target system to check that every confirmed key has exactly one remote record. Report lost writes and duplicates.
@@ -31,7 +30,7 @@ Separating execution from judgment prevents both. Every external side effect get
 
 ### 1. Define the write journal schema
 
-Keep one append-only Postgres table (or equivalent durable store) owning every external write key:
+Keep one Postgres table (or equivalent durable store) owning every external write key. Never delete a row; only its status moves on:
 
 ```sql
 CREATE TABLE external_writes (
@@ -65,11 +64,11 @@ For split orders or partial shipments, include the immutable shipment or documen
 
 ### 3. Execute the three-phase write cycle
 
-1. **Claim:** Attempt `INSERT ... ON CONFLICT (idempotency_key) DO NOTHING RETURNING id`.
-   - If inserted: proceed to remote call.
-   - If conflict and existing row is `confirmed`: skip cleanly and log as already completed.
-   - If conflict and existing row is `pending`: query the target system by external reference first. If the object exists remotely, record its `external_id` and update status to `confirmed`. If it genuinely does not exist, escalate or require explicit reconciliation rather than blindly inserting a second time.
-   - If conflict and `payload_sha256` differs from the stored hash: stop and hold for human review (source data changed after an earlier attempt).
+1. **Claim:** Attempt `INSERT ... ON CONFLICT (idempotency_key) DO NOTHING RETURNING id`. If it returns an id, proceed to the remote call. If it returns nothing, read the existing row and take the first case that fits:
+   - `payload_sha256` differs from the stored hash: stop and hold for human review (source data changed after an earlier attempt).
+   - The row is `confirmed`: skip cleanly and log as already completed.
+   - The row is `pending`: query the target system by external reference first. If the object exists remotely, record its `external_id` and update status to `confirmed`. If it genuinely does not exist, escalate or require explicit reconciliation rather than blindly inserting a second time.
+   - The row is `failed` or `held`: write nothing until a person clears it.
 2. **Call and read back:** Call the external API. Verify the returned ID and key totals match the planned payload.
 3. **Confirm:** Update the journal row to `confirmed` with `external_id` and `confirmed_at = now()`.
 
@@ -97,17 +96,17 @@ A job plans an invoice for order SO-1042 at Harbor Cafe, a made-up customer. The
 
 ```text
 Planned: invoice for order SO-1042, Harbor Cafe, 480.00
-  search by our key       invoice:SO-1042:create   -> none
-  search by order id      SO-1042                  -> none
-  same customer + amount                           -> INV-0977, order SO-1039, 480.00
+  search by our key       invoice:qbo:main:SO-1042:create   -> none
+  search by order id      SO-1042                           -> none
+  same customer + amount                                    -> INV-0977, order SO-1039, 480.00
 Decision: CREATE. INV-0977 carries another order id. The amount alone is not a match.
 ```
 
 ```text
 Planned: invoice for order SO-1050, Harbor Cafe, 480.00
-  search by our key       invoice:SO-1050:create   -> none
-  search by order id      SO-1050                  -> none
-  same customer + amount                           -> INV-0981, no order id, entered by hand, same day
+  search by our key       invoice:qbo:main:SO-1050:create   -> none
+  search by order id      SO-1050                           -> none
+  same customer + amount                                    -> INV-0981, no order id, entered by hand, same day
 Decision: HOLD BOTH. Nothing separates INV-0981 from the planned invoice. A person decides.
 ```
 
@@ -118,7 +117,6 @@ Decision: HOLD BOTH. Nothing separates INV-0981 from the planned invoice. A pers
 - Simulated payload drift on an existing key raises a hold instead of silently overwriting.
 - Job configuration explicitly sets `maxAttempts = 1` (or zero automatic retries) on write tasks.
 - Dry-run mode passes against real production inputs before any live switch is turned on.
-
 - A planted remote record with the same amount and a different order id does not block the create.
 - A planted hand-entered twin with no reference holds the item and creates nothing.
 - The daily scan returns zero rows on a clean day and names the `idempotency_key` for a planted duplicate.

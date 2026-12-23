@@ -70,7 +70,7 @@ An interactive session starts a report on open orders for Northwind Supply. The 
 ## Verification checklist
 
 - The connection card names the account, the environment, and the id ending.
-- The system refuses a write call that uses the credential.
+- The credential holds no write scope, and the system refuses a harmless write with it (such as an update to a record that does not exist).
 - One count matches the system screen, and a named person checks it.
 - The number of records fetched equals the total the system reports.
 - The secret appears in no log, no chat message, and no file in the repository.
