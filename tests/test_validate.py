@@ -67,12 +67,19 @@ class TestFrontmatter(RepositoryTest):
             f">\n  {DESCRIPTION}\n  It goes on: here.",
             f"{DESCRIPTION}\n  It goes on here.\n\n  And here.",
             f"\n  {DESCRIPTION}\n  It goes on here.",
+            f"{DESCRIPTION}\n  It goes on here.  # and a comment",
+            f">2-  # and a comment\n      {DESCRIPTION}\n  It goes on here.",
+            f"|\n  {DESCRIPTION}\n  # This is text: it stands under the text.\n # a comment\n",
         ):
             with self.subTest(description):
                 self.assertEqual(self.fields(f"name: demo-skill\ndescription: {description}"), [])
 
     def test_a_nested_field_is_not_one_of_the_skill(self) -> None:
-        for nested in ("name: other", "notes: >\n    Any text: this one too.\n  tags:\n    - one"):
+        for nested in (
+            "name: other",
+            "# a comment\n  name: other",
+            "notes: >\n    Any text: this one too.\n  tags:\n    - one",
+        ):
             fields = f"name: demo-skill\nmetadata:\n  {nested}\ndescription: {DESCRIPTION}"
             self.assertEqual(self.fields(fields), [])
 
@@ -98,6 +105,13 @@ class TestFrontmatter(RepositoryTest):
             (f"\n  {DESCRIPTION}\n  It goes on here:", 5),
             (f">\n\t{DESCRIPTION}", 4),
             (f"{DESCRIPTION}\ntools: [Read, Grep", 4),
+            (f"{DESCRIPTION}  # a comment\n  More text.", 4),
+            (f"{DESCRIPTION}\n  # a comment\n  More text.", 5),
+            (f"{DESCRIPTION}\n  It goes on here.  # a comment\n  More text.", 5),
+            (f">\n    {DESCRIPTION}\n  More text.", 5),
+            (f">3\n  {DESCRIPTION}", 4),
+            (f">\n  {DESCRIPTION}\n # a comment\n  More text.", 6),
+            (f">--\n  {DESCRIPTION}", 3),
         ):
             with self.subTest(description):
                 fields = f"name: demo-skill\ndescription: {description}"

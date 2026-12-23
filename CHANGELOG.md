@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The validator accepts a required section only as a `##` heading of its own, outside a code block. A `###` heading, a line in a code block and a longer title used to count.
-- The validator reads frontmatter more like YAML. An unquoted `: `, an unclosed quote, a reserved first character and a backslash that YAML does not know in double quotes are `frontmatter-invalid`, and a skill name may not end in a hyphen.
+- The validator reads frontmatter more like YAML. An unquoted `: `, an unclosed quote, a reserved first character, a backslash that YAML does not know in double quotes and a text that goes on after a comment are `frontmatter-invalid`, and a skill name may not end in a hyphen.
 - The validator does not count a link in a code block of `README.md` as an entry in the index.
 - The installer looks at every destination and at the folders above it before it changes anything, and a dry run does the same. It used to stop with a part of the skills installed, and a dry run reported success.
 - `switch_gate.py`: only `on` creates a store. `status` and `off` at a path without one end with exit code 2, and `off` says when the store had no such switch. Both used to create a store there and report "off".

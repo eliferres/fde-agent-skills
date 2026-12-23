@@ -76,19 +76,16 @@ FIELD_RE = re.compile(
         "(?P<double>(?:[^"\\]|{ESCAPE})*)"
       | '(?P<single>(?:[^']|'')*)'
       | (?P<brackets>[\[{{].*[\]}}])
-      | [|>][-+1-9]*(?P<block>)
+      | (?P<block>[|>](?:[-+][1-9]?|[1-9][-+]?)?)
       | (?P<plain>(?![-?:](?:[ ]|$))[^\s"'`@%,&*!\[\]{{}}\#|>]{PLAIN})
     )|(?P<nested>))
     (?:[ ]+\#.*)?[ ]*""",
     re.VERBOSE,
 )
+COMMENT_RE = re.compile(r"(?:^|(?<=[ ]))\#.*")
 NESTED_RE = re.compile(r"[ ]+(?:-|[\w-]+[ ]*:)(?:[ ].*)?")
 # What an indented line below a value can hold, by the way the value is written.
-BELOW = {
-    "plain": re.compile(rf"[ ]+(?![\s\#]){PLAIN}"),
-    "block": re.compile(r"[ ].*"),
-    "nested": re.compile(r"[ ].*"),
-}
+BELOW = {"plain": re.compile(rf"[ ]+(?!\s){PLAIN}"), "nested": re.compile(r"[ ].*")}
 
 
 class Finding(NamedTuple):
@@ -126,11 +123,15 @@ class Link(NamedTuple):
 
 
 class Field(NamedTuple):
-    """One frontmatter field: how its value is written, the value, and the line of its key."""
+    """One frontmatter field: how its value is written, the value, and the line of its key.
+
+    A block text (below `>` or `|`) also has the indent that none of its lines may fall short of.
+    """
 
     kind: str
     value: str
     line: int
+    indent: int = 0
 
     @property
     def text(self) -> str:
@@ -295,27 +296,52 @@ def parse_frontmatter(text: str) -> tuple[dict[str, Field], int]:
     if not block:
         return {}, 1
     fields: dict[str, Field] = {}
-    key = ""
+    key, field = "", NO_FIELD
     for number, line in enumerate(block[1].splitlines(), 2):
         if match := FIELD_RE.fullmatch(line):
-            key, kind = match["key"], str(match.lastgroup)
-            fields[key] = Field(kind, match[kind].strip(), number)
-        elif line.strip() and not line.lstrip().startswith("#"):
-            longer = add_line(fields.get(key, NO_FIELD), line)
+            key, field = match["key"], open_field(match, number)
+        elif line.strip():
+            longer = add_block_line(field, line) if field.kind == "block" else add_line(field, line)
             if longer is None:
                 return fields, number
-            fields[key] = longer
+            field = longer
+        if key:
+            fields[key] = field
     return fields, 0
 
 
+def open_field(match: re.Match[str], number: int) -> Field:
+    """Read the value that stands on the line of its key."""
+    kind = str(match.lastgroup)
+    value = match[kind].strip()
+    if kind == "block":  # a digit after the `>` or `|` is the indent of the text below it
+        return Field(kind, "", number, int(value.strip("|>+-") or 0))
+    if kind == "plain" and COMMENT_RE.search(match[0]):
+        kind = "ended"  # a comment ends a text without quotes
+    return Field(kind, value, number)
+
+
 def add_line(field: Field, line: str) -> Field | None:
-    """Add an indented line to the field above it, or return None when it cannot stand there."""
-    kind = field.kind
-    if kind == "nested" and not field.value and not NESTED_RE.fullmatch(line):
+    """Add a line to the field above it, or return None when it cannot stand there."""
+    kind, text = field.kind, COMMENT_RE.sub("", line)
+    if not text.strip():
+        return field._replace(kind="ended") if kind == "plain" else field
+    if kind == "nested" and not field.value and not NESTED_RE.fullmatch(text):
         kind = "plain"  # a text can start on the line below its key
-    if kind not in BELOW or not BELOW[kind].fullmatch(line):
+    if kind not in BELOW or not BELOW[kind].fullmatch(text):
         return None
-    return Field(kind, f"{field.value} {line.strip()}".strip(), field.line)
+    if kind == "plain" and text != line:
+        kind = "ended"
+    return Field(kind, f"{field.value} {text.strip()}".strip(), field.line)
+
+
+def add_block_line(field: Field, line: str) -> Field | None:
+    """Add a line to a block text, where a `#` is text too, unless it stands left of the text."""
+    indent = len(line) - len(line.lstrip(" "))
+    if indent >= max(field.indent, 1):
+        value = f"{field.value} {line.strip()}".strip()
+        return Field("block", value, field.line, field.indent or indent)
+    return field._replace(kind="ended") if COMMENT_RE.match(line.lstrip()) else None
 
 
 def check_index(readme: Document, entries: Iterable[str]) -> Iterator[Finding]:
