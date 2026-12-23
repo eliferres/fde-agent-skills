@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import sqlite3
 import threading
 import unittest
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 from helpers import ROOT, Done, FolderTest, run_program, skill_text, switch_gate
@@ -20,16 +21,24 @@ def matches(_item: object, _result: object) -> bool:
     return True
 
 
-class FailingStore(sqlite3.Connection):
-    """A connection on which the next statement that holds `fails_on` ends in an error."""
+class Store(sqlite3.Connection):
+    """A connection on which the next statement that holds `fails_on` ends in an error.
+
+    What is in `then` happens once, right after the next statement.
+    """
 
     fails_on = ""
+    then: Callable[[], object] | None = None
 
     def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
         if self.fails_on and self.fails_on in sql:
             self.fails_on = ""
             raise sqlite3.OperationalError("disk I/O error")
-        return super().execute(sql, parameters)
+        cursor = super().execute(sql, parameters)
+        then, self.then = self.then, None
+        if then:
+            then()
+        return cursor
 
 
 class GateTest(FolderTest):
@@ -40,8 +49,8 @@ class GateTest(FolderTest):
         self.conn = self.connect()
         switch_gate.init(self.conn)
 
-    def connect(self) -> FailingStore:
-        conn = sqlite3.connect(self.db, factory=FailingStore)
+    def connect(self) -> Store:
+        conn = sqlite3.connect(self.db, factory=Store)
         self.addCleanup(conn.close)
         return conn
 
@@ -53,6 +62,11 @@ class GateTest(FolderTest):
             "undo_ref": "runbooks/void.md",
         }
         switch_gate.turn_on(self.conn, KEY, first_run_limit=limit, **{**facts, **changes})
+
+    def edit(self, column: str, value: object) -> None:
+        """Change the row by hand."""
+        with self.conn:
+            self.conn.execute(f"UPDATE write_switches SET {column} = ?", (value,))
 
     def send(self, item: object) -> object:
         self.sent.append(item)
@@ -105,6 +119,14 @@ class TestSwitch(GateTest):
         self.assertFalse(switch_gate.is_on(self.conn, KEY))
         self.assertEqual(self.events(), [])
 
+    def test_an_approval_from_the_future_is_refused(self) -> None:
+        """Today is the latest date that it is anywhere on earth."""
+        today = dt.datetime.now(dt.timezone(dt.timedelta(hours=14))).date()
+        self.approve(approved_on=today.isoformat())
+        date = (today + dt.timedelta(days=2)).isoformat()
+        with self.assertRaisesRegex(switch_gate.Refused, f"approved_on is in the future: {date}"):
+            self.approve(approved_on=date)
+
     def test_turning_off_needs_no_approval_and_leaves_an_event(self) -> None:
         self.approve()
         switch_gate.turn_off(self.conn, KEY, actor="on-call", reason="totals drift")
@@ -134,6 +156,34 @@ class TestGuardedWrite(GateTest):
                 "INSERT INTO write_switches (switch_key, enabled) VALUES (?, 1)", (KEY,)
             )
         self.assertEqual(self.run_items(1), {"switch_off": 1})
+
+    def test_a_value_that_makes_no_sense_lets_nothing_through(self) -> None:
+        for column, value, outcome in (
+            ("first_run_limit", "many", "switch_off"),
+            ("first_run_limit", "", "switch_off"),
+            ("first_run_limit", -1, "switch_off"),
+            ("live_runs", "some", "switch_off"),
+            ("live_runs", -1, "over_first_run_limit"),
+            ("first_run_writes", "none", "over_first_run_limit"),
+        ):
+            with self.subTest(column=column, value=value):
+                self.approve(limit=2)
+                self.edit(column, value)
+                self.assertEqual(self.run_items(1, 2, 3), {outcome: 3})
+                self.assertEqual(switch_gate.is_on(self.conn, KEY), outcome != "switch_off")
+
+    def test_a_value_that_is_edited_during_a_run_stops_it(self) -> None:
+        for column in ("first_run_limit", "live_runs"):
+
+            def send_and_edit(item: object, column: str = column) -> object:
+                self.edit(column, "many")
+                return self.send(item)
+
+            with self.subTest(column):
+                self.approve(limit=2)
+                outcomes = self.run_items(1, 2, 3, write=send_and_edit)
+                self.assertEqual(outcomes, {"written": 1, "switch_off": 2})
+                self.assertFalse(switch_gate.is_on(self.conn, KEY))
 
     def test_only_the_first_run_is_limited(self) -> None:
         self.approve(limit=2)
@@ -300,15 +350,41 @@ class TestRunsAtTheSameTime(GateTest):
         self.assertEqual(sum(report["written"] for report in reports), 2)
         self.assertEqual(sum(report["over_first_run_limit"] for report in reports), 14)
 
+    def test_an_approval_that_lands_while_a_run_starts_keeps_the_limit(self) -> None:
+        """A connection in autocommit mode sees it between the statements that start the run."""
+        run, self.conn = self.conn, self.connect()
+        run.isolation_level = None
+        run.then = lambda: self.approve(limit=2)
+        report = switch_gate.guarded_write(run, KEY, range(8), self.send, matches)
+        self.assertEqual((report["over_first_run_limit"], self.sent), (8, []))
+        self.assertEqual(self.run_items(1, 2, 3), {"written": 2, "over_first_run_limit": 1})
+
     def test_no_new_approval_while_a_write_is_in_flight(self) -> None:
-        self.approve()
-        slow_run = self.start_run(1)
+        for limit in (2, 1):  # the first run, and then a later one
+            with self.subTest(limit=limit):
+                self.approve(limit=1)
+                if limit == 1:
+                    self.run_items(0)
+                slow_run = self.start_run(1)
+                self.assert_no_approval()
+                self.end_run(slow_run)
+                self.approve(limit=1)
+                self.assertEqual(self.run_items(2, 3), {"written": 1, "over_first_run_limit": 1})
+
+    def test_no_new_approval_between_two_writes_of_a_first_run(self) -> None:
+        def items() -> Iterator[int]:
+            yield 1
+            self.assert_no_approval()
+            yield 2
+
+        self.approve(limit=5)
+        report = switch_gate.guarded_write(self.conn, KEY, items(), self.send, matches)
+        self.assertEqual((report["written"], report["switch_off"]), (1, 1))
+
+    def assert_no_approval(self) -> None:
         switch_gate.turn_off(self.conn, KEY, actor="on-call", reason="stop")
         with self.assertRaisesRegex(switch_gate.Refused, "a prior run still has active writes"):
             self.approve()
-        self.end_run(slow_run)
-        self.approve(limit=1)
-        self.assertEqual(self.run_items(2, 3), {"written": 1, "over_first_run_limit": 1})
 
     def test_a_forgotten_run_neither_writes_nor_touches_the_next_approval(self) -> None:
         self.approve(limit=10)
@@ -346,9 +422,23 @@ class TestCommand(GateTest):
         status = self.command("status", KEY, "invoice.email")
         self.assertEqual((status.status, status.err), (0, ""))
         self.assertIn(f"```text\n{status.out}```", skill_text("switch-gated-go-live"))
+        self.edit("first_run_limit", "many")
+        self.assertEqual(self.command("status"), (0, f"off  {KEY}\n", ""))
         off = ("off", KEY, "--by", "R. Okafor", "--reason", "totals drift")
         self.assertEqual(self.command(*off), (0, f"off  {KEY}\n", ""))
         self.assertEqual(self.command("status"), (0, f"off  {KEY}\n", ""))
+        note = "(this store had no such switch: check the name)"
+        off = ("off", "invoice.crate", "--by", "R. Okafor", "--reason", "totals drift")
+        self.assertEqual(self.command(*off), (0, f"off  invoice.crate  {note}\n", ""))
+
+    def test_only_a_switch_on_creates_the_store(self) -> None:
+        self.db = self.root / "store #2.db"
+        message = f"error: {self.db}: unable to open database file\n"
+        for args in (("status",), ("off", KEY, "--by", "R. Okafor", "--reason", "totals drift")):
+            self.assertEqual(self.command(*args), (2, "", message))
+            self.assertFalse(self.db.exists())
+        self.assertEqual(self.turn_on().status, 0)
+        self.assertEqual(self.command("status", KEY).out[:4], "ON  ")
 
     def test_a_refusal_exits_1(self) -> None:
         reason = "approved_on must be a date like 2026-03-02, got 'today'"
@@ -356,8 +446,7 @@ class TestCommand(GateTest):
 
     def test_a_run_that_was_killed_is_forgotten_on_request(self) -> None:
         self.approve()
-        with self.conn:
-            self.conn.execute("UPDATE write_switches SET in_flight_writes = 1")
+        self.edit("in_flight_writes", 1)
         refused = self.turn_on()
         self.assertEqual((refused.status, refused.out), (1, ""))
         self.assertIn("(if it was killed, turn the switch off with --forget-runs)", refused.err)

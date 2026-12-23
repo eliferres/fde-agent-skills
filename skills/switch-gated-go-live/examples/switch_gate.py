@@ -9,7 +9,8 @@ Standard library only (Python 3.9+). The store is SQLite here; the same shape wo
       --evidence runs/dry-run-0302.txt --undo runbooks/void-invoices.md --first-run-limit 5
   switch_gate.py --db gate.db off invoice.create --by "R. Okafor" --reason "totals drift"
 
-Exit codes: 0 done, 1 refused, 2 usage error or a store that cannot be used.
+Only `on` creates the store. `status` and `off` need the one that the job reads.
+Exit codes: 0 done, 1 refused, 2 usage error or a store that is not there or cannot be used.
 """
 
 from __future__ import annotations
@@ -19,8 +20,9 @@ import contextlib
 import datetime as dt
 import sqlite3
 import sys
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal, TypedDict, TypeVar
 
 SCHEMA = """
@@ -48,6 +50,12 @@ CREATE TABLE IF NOT EXISTS write_switch_events (
   at          TEXT NOT NULL
 );
 """
+# What counts as on, for every reader. SQLite keeps any text in an INTEGER column, and ranks a text
+# above every number, so a limit that somebody edits to "many" would never be reached.
+IS_ON = (
+    "enabled = 1 AND first_run_limit > 0 "
+    "AND typeof(first_run_limit) = 'integer' AND typeof(live_runs) = 'integer'"
+)
 
 Item = TypeVar("Item")
 Result = TypeVar("Result")
@@ -74,7 +82,7 @@ def init(conn: sqlite3.Connection) -> None:
 
 def is_on(conn: sqlite3.Connection, key: str) -> bool:
     """Say whether a switch is on. A missing row or table, or any store error, reads as off."""
-    query = "SELECT 1 FROM write_switches WHERE switch_key = ? AND enabled = 1"
+    query = f"SELECT 1 FROM write_switches WHERE switch_key = ? AND {IS_ON}"
     try:
         return conn.execute(query, (key,)).fetchone() is not None
     except sqlite3.Error:
@@ -101,13 +109,7 @@ def turn_on(  # noqa: PLR0913 - an approval is five facts, and the caller names 
         "evidence_ref": evidence_ref,
         "undo_ref": undo_ref,
     }
-    missing = [name for name, value in facts.items() if not value.strip()]
-    if missing:
-        raise Refused(f"approval is missing: {', '.join(missing)}")
-    if not _is_date(approved_on):
-        raise Refused(f"approved_on must be a date like 2026-03-02, got {approved_on!r}")
-    if first_run_limit < 1:
-        raise Refused("first_run_limit must be 1 or more: the first live run is a small one")
+    _check_approval(facts, first_run_limit)
     with conn:
         conn.execute(
             "INSERT INTO write_switches (switch_key) VALUES (?) ON CONFLICT DO NOTHING", (key,)
@@ -206,15 +208,15 @@ class _Run:
                 slot = self.conn.execute(
                     "UPDATE write_switches SET in_flight_writes = in_flight_writes + 1, "
                     "first_run_writes = first_run_writes + ? "
-                    "WHERE switch_key = ? AND activation_id = ? AND enabled = 1 "
-                    "AND (live_runs > 0 OR first_run_writes < first_run_limit)",
-                    (self.first, self.key, self.activation_id),
+                    f"WHERE switch_key = ? AND activation_id = ? AND {IS_ON} "
+                    "AND (live_runs > 0 OR (? AND first_run_writes < first_run_limit))",
+                    (self.first, self.key, self.activation_id, self.first),
                 )
                 if slot.rowcount == 1:
                     return None
                 still_on = self.conn.execute(
                     "SELECT 1 FROM write_switches "
-                    "WHERE switch_key = ? AND activation_id = ? AND enabled = 1",
+                    f"WHERE switch_key = ? AND activation_id = ? AND {IS_ON}",
                     (self.key, self.activation_id),
                 ).fetchone()
         except sqlite3.Error:
@@ -260,25 +262,28 @@ class _Run:
             if clean:
                 self.conn.execute(
                     "UPDATE write_switches SET live_runs = live_runs + 1 "
-                    "WHERE switch_key = ? AND activation_id = ? AND enabled = 1 "
-                    "AND (live_runs > 0 OR (first_run_workers = 0 AND in_flight_writes = 0 "
+                    f"WHERE switch_key = ? AND activation_id = ? AND {IS_ON} "
+                    "AND (live_runs > 0 OR (first_run_workers = 0 "
                     "AND first_run_verified > 0 AND first_run_verified = first_run_writes))",
                     (self.key, self.activation_id),
                 )
 
 
 def _start_run(conn: sqlite3.Connection, key: str) -> _Run | None:
-    """Start a run under the current approval; None when the switch is off or cannot be read."""
+    """Start a run under the current approval; None when the switch is off or cannot be read.
+
+    On a connection in autocommit mode, an approval can land between the two statements. That run
+    is not counted as a first run, so `reserve` gives it nothing until the limit is lifted.
+    """
     try:
-        with conn:  # the update takes the write lock, so the row cannot change before the read
+        with conn:
             first = conn.execute(
                 "UPDATE write_switches SET first_run_workers = first_run_workers + 1 "
-                "WHERE switch_key = ? AND enabled = 1 AND first_run_limit > 0 AND live_runs = 0",
+                f"WHERE switch_key = ? AND {IS_ON} AND live_runs = 0",
                 (key,),
             )
             row = conn.execute(
-                "SELECT activation_id FROM write_switches "
-                "WHERE switch_key = ? AND enabled = 1 AND first_run_limit > 0",
+                f"SELECT activation_id FROM write_switches WHERE switch_key = ? AND {IS_ON}",
                 (key,),
             ).fetchone()
     except sqlite3.Error:
@@ -338,6 +343,21 @@ def _log_event(conn: sqlite3.Connection, key: str, action: str, actor: str, note
     )
 
 
+def _check_approval(facts: Mapping[str, str], first_run_limit: int) -> None:
+    """Raise Refused when a fact is missing, or when the date or the limit cannot be right."""
+    missing = [name for name, value in facts.items() if not value.strip()]
+    if missing:
+        raise Refused(f"approval is missing: {', '.join(missing)}")
+    approved_on = facts["approved_on"]
+    if not _is_date(approved_on):
+        raise Refused(f"approved_on must be a date like 2026-03-02, got {approved_on!r}")
+    first_zone_of_a_day = dt.timezone(dt.timedelta(hours=14))
+    if approved_on > dt.datetime.now(first_zone_of_a_day).date().isoformat():
+        raise Refused(f"approved_on is in the future: {approved_on}")
+    if first_run_limit < 1:
+        raise Refused("first_run_limit must be 1 or more: the first live run is a small one")
+
+
 def _is_date(text: str) -> bool:
     try:
         return dt.date.fromisoformat(text).isoformat() == text
@@ -346,16 +366,17 @@ def _is_date(text: str) -> bool:
 
 
 def _run_status(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
-    query = "SELECT switch_key, enabled, approved_by, approved_on FROM write_switches"
+    query = f"SELECT switch_key, {IS_ON}, approved_by, approved_on FROM write_switches"
     switches = {key: approval for key, *approval in conn.execute(query)}
     for key in sorted(set(args.keys) or switches):
-        enabled, approver, date = switches.get(key, (0, None, None))
-        print(f"ON   {key}  (approved by {approver} on {date})" if enabled else f"off  {key}")
+        on, approver, date = switches.get(key, (0, None, None))
+        print(f"ON   {key}  (approved by {approver} on {date})" if on else f"off  {key}")
     if not args.keys and not switches:
         print("no switches recorded: every write path is off")
 
 
 def _run_on(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
+    init(conn)
     turn_on(
         conn,
         args.key,
@@ -369,14 +390,17 @@ def _run_on(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
 
 
 def _run_off(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
+    query = "SELECT 1 FROM write_switches WHERE switch_key = ?"
+    known = conn.execute(query, (args.key,)).fetchone()
     turn_off(conn, args.key, actor=args.by, reason=args.reason, forget_runs=args.forget_runs)
-    print(f"off  {args.key}")
+    note = "" if known else "  (this store had no such switch: check the name)"
+    print(f"off  {args.key}{note}")
 
 
 def build_parser() -> argparse.ArgumentParser:
     """Describe the command line."""
     parser = argparse.ArgumentParser(description="One switch per write path, off by default.")
-    parser.add_argument("--db", required=True)
+    parser.add_argument("--db", type=Path, required=True)
     commands = parser.add_subparsers(dest="cmd", required=True)
     status = commands.add_parser("status")
     status.add_argument(
@@ -407,9 +431,11 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     """Run one command and return its exit code."""
     args = build_parser().parse_args(argv)
+    # Only a switch-on creates a store. At a wrong path, `off` would stop nothing and look fine.
+    mode = "rwc" if args.cmd == "on" else "rw"
+    store = f"{args.db.resolve().as_uri()}?mode={mode}"
     try:
-        with contextlib.closing(sqlite3.connect(args.db)) as conn:
-            init(conn)
+        with contextlib.closing(sqlite3.connect(store, uri=True)) as conn:
             args.run(conn, args)
     except Refused as error:
         print(f"refused: {error}", file=sys.stderr)

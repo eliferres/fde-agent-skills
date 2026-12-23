@@ -91,7 +91,7 @@ report = guarded_write(
 python3 examples/switch_gate.py --db gate.db off invoice.create --by "R. Okafor" --reason "totals drift"
 ```
 
-Turning a switch off needs no approval and takes effect on the next item. Turning the switch on again requires a new dated approval.
+The command works on the store that the job reads. It exits with code 2 when there is no store at that path, and it says so when the store had no such switch. Turning a switch off needs no approval and takes effect on the next item. Turning the switch on again requires a new dated approval.
 
 A run that was killed cannot report that it ended, so the example refuses the next approval. Check in the target system whether its last write landed, then run the off command again with `--forget-runs`.
 
