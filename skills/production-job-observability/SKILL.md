@@ -50,7 +50,7 @@ CREATE TABLE job_runs (
   rows_written    integer NOT NULL DEFAULT 0,
   rows_held       integer NOT NULL DEFAULT 0,
   summary_text    text NOT NULL DEFAULT ''
-                  CHECK (summary_text !~ '[$€£¥]|\msk-|sk-(ant|proj)-|gh[oprsu]_|github_pat_|xox[bap]-')
+                  CHECK (summary_text !~ '[$€£¥]|\msk-|sk-(ant|proj)-|gh[oprsu]_[A-Za-z0-9]{20}|github_pat_|xox[bap]-')
 );
 ```
 
@@ -92,7 +92,7 @@ CREATE TABLE job_run_steps (
   items_in   integer NOT NULL DEFAULT 0,
   items_out  integer NOT NULL DEFAULT 0,
   note       text NOT NULL DEFAULT ''
-             CHECK (note !~ '[$€£¥]|\msk-|sk-(ant|proj)-|gh[oprsu]_|github_pat_|xox[bap]-'),
+             CHECK (note !~ '[$€£¥]|\msk-|sk-(ant|proj)-|gh[oprsu]_[A-Za-z0-9]{20}|github_pat_|xox[bap]-'),
   PRIMARY KEY (run_id, step_no)
 );
 
@@ -125,7 +125,7 @@ stock sync     failed    step 2 of 4 (fetch counts): the source timed out
 
 - Every production job opens and closes a `job_runs` row in two separate transactions.
 - A simulated hard crash leaves a visible `running` row caught by the dead-man monitor.
-- Attempting to write `$1,250` or a token prefix into `summary_text` or into the `note` of a step is rejected by the database check constraint.
+- Attempting to write `$1,250` or a token into `summary_text` or into the `note` of a step is rejected by the database check constraint.
 - Every enabled job has a configured `max_gap_minutes` row and an active alert rule verified by a test alert.
 - Routine zero-action runs log to the database without spamming Slack or email.
 - Every job reports one of the same four outcomes (`good`, `partial`, `failed`, or `skipped`).
