@@ -41,7 +41,7 @@ CREATE TABLE ingested_files (
 
 ### 2. Agree the shape in writing
 
-Write the expected header down as a contract with the file producer. The job compares every file header to that contract exactly.
+Write the expected header down as a contract with the file producer. The job compares the header of every file with that contract, and ignores only letter case and the spaces around a name.
 
 ```text
 date,reference,amount
@@ -61,11 +61,11 @@ The dry run reports how many files are new, seen, held, and waiting, along with 
 python3 examples/ingest.py --folder inbox --db ledger.db --header date,reference,amount
 ```
 
-Each new file loads in one transaction. The command returns exit code 1 when any file is held, so a scheduler can raise an alert.
+Each new file loads in one transaction. The command returns exit code 1 when any file is held, so a scheduler can raise an alert. When people copy large files into the folder, add `--settle-seconds 60`: a file that changed in the last minute is then held as still being written.
 
 ### 5. Clear a held file
 
-Do not edit the job to accept the bad file. Ask the producer for a corrected file, or agree on a new shape and update the contract. Because the corrected file has new bytes, the job treats it as a new file and loads the waiting files after it.
+Do not edit the job to accept the bad file. Ask the producer for a corrected file, or agree on a new shape and update the contract. The corrected file takes the place of the held one in the folder. It has new bytes, so the job treats it as a new file and loads the waiting files after it.
 
 ## Worked example
 
@@ -82,7 +82,7 @@ LOADED: 0 new file(s) with 0 row(s), 1 seen, 1 held, 1 waiting
 - Confirm that the same bytes under a new file name count as seen and load zero rows.
 - Confirm that a wrong header, a ragged row, a header-only file, and an empty file are each held whole.
 - Confirm that with order enabled, a file after a held file waits, and with order disabled, it loads.
-- Confirm that a file changed in the last few seconds is held as still being written.
+- Confirm that with `--settle-seconds`, a file changed in the last few seconds is held as still being written.
 - Confirm that a dry run leaves the database and the folder unchanged.
 - Confirm that the exit code is 1 when any file is held.
 

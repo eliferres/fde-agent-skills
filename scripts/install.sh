@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
+# Install fde-agent-skills into Claude Code, OpenAI Codex / Antigravity, or a project repo.
+# Works with the Bash 3.2 that macOS ships.
 set -euo pipefail
 
-# Install fde-agent-skills into Claude Code, OpenAI Codex / Antigravity, or a project repo.
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+# An exported CDPATH would make cd print the folder it found, or find another one.
+REPO_ROOT="$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 TARGET="claude"
 MODE="symlink"
@@ -29,20 +29,31 @@ Options:
 EOF
 }
 
+fail() { # <exit code> <message>
+  echo "error: $2" >&2
+  exit "$1"
+}
+
+need_value() { # <option> [<value>]
+  case "${2:-}" in
+    "" | -*) fail 2 "$1 requires a value" ;;
+  esac
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --target)
-      [ $# -ge 2 ] || { echo "error: --target requires a value" >&2; exit 2; }
+      need_value "$@"
       TARGET="$2"
       shift 2
       ;;
     --dest)
-      [ $# -ge 2 ] || { echo "error: --dest requires a value" >&2; exit 2; }
+      need_value "$@"
       DEST="$2"
       shift 2
       ;;
     --mode)
-      [ $# -ge 2 ] || { echo "error: --mode requires a value" >&2; exit 2; }
+      need_value "$@"
       MODE="$2"
       shift 2
       ;;
@@ -54,7 +65,7 @@ while [ $# -gt 0 ]; do
       DRY_RUN=1
       shift
       ;;
-    -h|--help)
+    -h | --help)
       usage
       exit 0
       ;;
@@ -67,100 +78,74 @@ while [ $# -gt 0 ]; do
 done
 
 case "$MODE" in
-  symlink|copy) ;;
-  *)
-    echo "error: --mode must be 'symlink' or 'copy', got '$MODE'" >&2
-    exit 2
-    ;;
+  symlink | copy) ;;
+  *) fail 2 "--mode must be 'symlink' or 'copy', got '$MODE'" ;;
 esac
 
 case "$TARGET" in
-  claude)
-    BASE="${DEST:-$HOME/.claude}"
-    SKILLS_DEST="$BASE/skills"
-    AGENTS_DEST="$BASE/agents"
-    ;;
-  agents)
-    BASE="${DEST:-$HOME/.agents}"
-    SKILLS_DEST="$BASE/skills"
-    AGENTS_DEST="$BASE/agents"
+  claude | agents)
+    BASE="${DEST:-$HOME/.$TARGET}"
     ;;
   project)
-    if [ -z "$DEST" ]; then
-      echo "error: --target project requires --dest <repo-path>" >&2
-      exit 2
-    fi
+    [ -n "$DEST" ] || fail 2 "--target project requires --dest <repo-path>"
     BASE="$DEST/.claude"
-    SKILLS_DEST="$BASE/skills"
-    AGENTS_DEST="$BASE/agents"
     ;;
-  *)
-    echo "error: --target must be 'claude', 'agents', or 'project', got '$TARGET'" >&2
-    exit 2
-    ;;
+  *) fail 2 "--target must be 'claude', 'agents', or 'project', got '$TARGET'" ;;
 esac
 
-install_dir() {
-  local src="$1"
-  local dst="$2"
-  if [ "$DRY_RUN" -eq 1 ]; then
-    echo "[dry-run] $MODE $src -> $dst"
-    return 0
-  fi
-  mkdir -p "$(dirname "$dst")"
-  if [ -L "$dst" ]; then
-    rm "$dst"
-  elif [ -e "$dst" ]; then
-    echo "error: destination already exists and is not a symlink (move or remove it first): $dst" >&2
-    exit 1
-  fi
-  if [ "$MODE" = "symlink" ]; then
-    ln -s "$src" "$dst"
-  else
-    cp -R "$src" "$dst"
-  fi
-  echo "installed ($MODE): $dst"
+# What to install, and where each item goes: two lists in the same order.
+SOURCES=()
+DESTINATIONS=()
+
+plan() { # <source> <folder it goes into>
+  SOURCES+=("$1")
+  DESTINATIONS+=("$2/$(basename "$1")")
 }
 
-install_file() {
-  local src="$1"
-  local dst="$2"
-  if [ "$DRY_RUN" -eq 1 ]; then
-    echo "[dry-run] $MODE $src -> $dst"
-    return 0
-  fi
-  mkdir -p "$(dirname "$dst")"
-  if [ -L "$dst" ]; then
-    rm "$dst"
-  elif [ -e "$dst" ]; then
-    echo "error: destination already exists and is not a symlink (move or remove it first): $dst" >&2
-    exit 1
-  fi
-  if [ "$MODE" = "symlink" ]; then
-    ln -s "$src" "$dst"
-  else
-    cp "$src" "$dst"
-  fi
-  echo "installed ($MODE): $dst"
-}
-
-SKILL_COUNT=0
-for skill_dir in "$REPO_ROOT"/skills/*; do
-  [ -d "$skill_dir" ] || continue
-  [ -f "$skill_dir/SKILL.md" ] || continue
-  name="$(basename "$skill_dir")"
-  install_dir "$skill_dir" "$SKILLS_DEST/$name"
-  SKILL_COUNT=$((SKILL_COUNT + 1))
+for skill in "$REPO_ROOT"/skills/*/SKILL.md; do
+  [ -f "$skill" ] || fail 1 "no skills found in $REPO_ROOT/skills"
+  plan "$(dirname "$skill")" "$BASE/skills"
 done
+SKILL_COUNT=${#SOURCES[@]}
 
-AGENT_COUNT=0
 if [ "$WITH_AGENTS" -eq 1 ]; then
-  for agent_file in "$REPO_ROOT"/agents/*.md; do
-    [ -f "$agent_file" ] || continue
-    name="$(basename "$agent_file")"
-    install_file "$agent_file" "$AGENTS_DEST/$name"
-    AGENT_COUNT=$((AGENT_COUNT + 1))
+  for agent in "$REPO_ROOT"/agents/*.md; do
+    [ -f "$agent" ] || fail 1 "no agents found in $REPO_ROOT/agents"
+    plan "$agent" "$BASE/agents"
   done
 fi
+AGENT_COUNT=$((${#SOURCES[@]} - SKILL_COUNT))
+
+# Look at every destination before the first change, so a refusal leaves nothing half installed.
+TAKEN=0
+for destination in "${DESTINATIONS[@]}"; do
+  if [ -e "$destination" ] && [ ! -L "$destination" ]; then
+    echo "error: destination already exists and is not a symlink (move or remove it first): $destination" >&2
+    TAKEN=1
+  fi
+done
+[ "$TAKEN" -eq 0 ] || exit 1
+
+install_item() { # <source> <destination>
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "[dry-run] $MODE $1 -> $2"
+    return
+  fi
+  [ ! -L "$2" ] || rm "$2"
+  if [ "$MODE" = "symlink" ]; then
+    ln -s "$1" "$2"
+  else
+    cp -R "$1" "$2"
+  fi
+  echo "installed ($MODE): $2"
+}
+
+if [ "$DRY_RUN" -eq 0 ]; then
+  mkdir -p "$BASE/skills"
+  [ "$WITH_AGENTS" -eq 0 ] || mkdir -p "$BASE/agents"
+fi
+for index in "${!SOURCES[@]}"; do
+  install_item "${SOURCES[$index]}" "${DESTINATIONS[$index]}"
+done
 
 echo "done: $SKILL_COUNT skill(s), $AGENT_COUNT agent(s) ($MODE -> $BASE)"

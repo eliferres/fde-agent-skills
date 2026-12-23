@@ -53,6 +53,8 @@ CREATE TABLE write_switch_events (
 );
 ```
 
+The reference example adds counters to `write_switches`, so that runs at the same time share the first-run limit.
+
 ### 2. Build and prove the write with the switch off
 
 With the switch off, the job runs the same code path, plans every write, and prints the plan as a dry run. Run the dry run against real reads. Save the dry-run output as the evidence for the approval.
@@ -64,17 +66,22 @@ The approver reviews the dry-run output and the undo, then gives approval. The c
 ```bash
 python3 examples/switch_gate.py --db gate.db on invoice.create \
   --by "R. Okafor" --date 2026-03-02 \
-  --evidence runs/dry-run-0301.txt --undo runbooks/void-invoices.md \
+  --evidence runs/dry-run-0302.txt --undo runbooks/void-invoices.md \
   --first-run-limit 5
 ```
 
 ### 4. Guard every write
 
-Pass every planned item through one guard function. The guard reads the switch before each item, stops the first live run at the first-run limit, and reads each write back from the target system. If a read-back does not match the plan, the guard turns the switch off.
+Pass every planned item through one guard function. The guard reads the switch before each item, stops the first live run at the first-run limit, and reads each write back from the target system. If a write fails or a read-back does not match the plan, the guard turns the switch off.
 
 ```python
-report = guarded_write(conn, "invoice.create", planned_invoices,
-                       write=create_invoice, read_back=invoice_matches_plan)
+report = guarded_write(
+    conn,
+    "invoice.create",
+    planned_invoices,
+    write=create_invoice,
+    read_back=invoice_matches_plan,
+)
 # {'written': 5, 'switch_off': 0, 'over_first_run_limit': 37, 'read_back_failed': 0}
 ```
 
@@ -85,6 +92,8 @@ python3 examples/switch_gate.py --db gate.db off invoice.create --by "R. Okafor"
 ```
 
 Turning a switch off needs no approval and takes effect on the next item. Turning the switch on again requires a new dated approval.
+
+A run that was killed cannot report that it ended, so the example refuses the next approval. Check in the target system whether its last write landed, then run the off command again with `--forget-runs`.
 
 ## Worked example
 
