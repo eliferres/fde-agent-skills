@@ -64,7 +64,7 @@ For split orders or partial shipments, include the immutable shipment or documen
 
 ### 3. Execute the three-phase write cycle
 
-1. **Claim:** Attempt `INSERT ... ON CONFLICT (idempotency_key) DO NOTHING RETURNING id`. If it returns an id, search the target system (rules 7 and 8). Your own record confirms the row: it has your reference and the planned total, and it is not voided. Any other record that the search finds sets the row to `held`. If the search finds none, proceed to the remote call. If the insert returns nothing, read the existing row and take the first case that fits:
+1. **Claim:** Attempt `INSERT ... ON CONFLICT (idempotency_key) DO NOTHING RETURNING id`. If it returns an id, search the target system (rules 7 and 8). Your own record confirms the row: it has your reference and the planned total, and it is not voided. Any other record found by one of the keys, or a twin, sets the row to `held`. If there is neither, proceed to the remote call. If the insert returns nothing, read the existing row and take the first case that fits:
    - `payload_sha256` differs from the stored hash: stop and hold for human review (source data changed after an earlier attempt).
    - The row is `confirmed`: skip cleanly and log as already completed.
    - The row is `pending`: look for your own record in the target system first. If it exists, store its `external_id` and set the row to `confirmed`. If it does not, set the row to `held` rather than blindly inserting a second time.
@@ -79,7 +79,7 @@ Run the exact same code path with a read-only adapter that computes every key, v
 
 ### 5. Run the daily one-to-one scan
 
-The daily scan runs as a read against the journal and the target system. It reports any confirmed key that has zero remote records or more than one, and any remote record that was confirmed for two keys.
+The daily scan runs as a read against the journal and the target system. It reports any confirmed key that has zero remote records or more than one, and any created record that was confirmed for two keys. When a record is voided for good, set its row to `held`, or the scan lists it every day.
 
 ```sql
 -- remote_records is today's read of the target system, without what is voided. A record that was
@@ -93,10 +93,10 @@ WHERE w.status = 'confirmed'
 GROUP BY w.idempotency_key
 HAVING count(r.external_id) <> 1;   -- 0 = lost write, 2 or more = duplicate
 
--- A remote record stands for one key of a step. A second key confirmed with it is a lost write.
+-- A record that a job created stands for one key. A second key confirmed with it is a lost write.
 SELECT target_system, step_name, external_id, count(*) AS key_count
 FROM external_writes
-WHERE status = 'confirmed'
+WHERE status = 'confirmed' AND step_name = 'create'
 GROUP BY target_system, step_name, external_id
 HAVING count(external_id) > 1;
 ```
@@ -130,7 +130,7 @@ Decision: HOLD BOTH. Nothing separates INV-0981 from the planned invoice. A pers
 - Dry-run mode passes against real production inputs before any live switch is turned on.
 - A planted remote record with the same amount and a different order id does not block the create.
 - A planted hand-entered twin with no reference holds the item and creates nothing.
-- The daily scan returns zero rows on a clean day, names the `idempotency_key` for a planted duplicate, and names a record that was confirmed for two keys.
+- The daily scan returns zero rows on a clean day, names the `idempotency_key` for a planted duplicate, and names a created record that was confirmed for two keys.
 
 ## Boundaries
 
