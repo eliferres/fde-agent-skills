@@ -12,7 +12,8 @@ A file is one of:
   held     the shape is wrong, or the file cannot be read; nothing from it is loaded
   waiting  an earlier file is held, and order matters, so this one waits
 
---dry-run prints the counts only and writes nothing. Originals are never moved or deleted.
+--dry-run writes nothing. Every run prints counts, and the name and reason of each file kept back,
+never what is in a file. Originals are never moved or deleted.
 Exit codes: 0 nothing held, 1 one or more files held, 2 usage error, or a folder or a ledger that
 cannot be used.
 """
@@ -161,9 +162,8 @@ def check_shape(data: bytes, header: list[str]) -> tuple[list[Row], str]:
     if not table:
         return [], "empty file"
     first, *rows = table
-    got = [cell.strip().lower() for cell in first.cells]
-    if got != header:
-        return [], f"header is {','.join(got)}; expected {','.join(header)}"
+    if [cell.strip().lower() for cell in first.cells] != header:
+        return [], f"the first line is not the header {','.join(header)}"
     ragged = [row for row in rows if len(row.cells) != len(header)]
     if ragged:
         line, cells = ragged[0]
@@ -220,7 +220,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--folder", type=Path, required=True)
     parser.add_argument("--db", type=Path, required=True)
     parser.add_argument("--header", required=True, help="Agreed column names, comma separated.")
-    parser.add_argument("--dry-run", action="store_true", help="Print counts only; write nothing.")
+    parser.add_argument(
+        "--dry-run", action="store_true", help="Print what a run would do; write nothing."
+    )
     parser.add_argument(
         "--any-order", action="store_true", help="Do not make later files wait for a held one."
     )

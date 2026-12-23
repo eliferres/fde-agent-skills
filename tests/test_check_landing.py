@@ -108,9 +108,13 @@ class TestCheck(unittest.TestCase):
 
 class TestCommand(FolderTest):
     def run_check(self, records: dict[str, dict[str, object]], head: str = HEAD) -> Done:
+        """Check four records. An empty one gets no file."""
         paths: list[object] = []
         for name, record in records.items():
-            paths += [f"--{name}", self.write(f"{name}.json", json.dumps(record))]
+            path = self.root / f"{name}.json"
+            if record:
+                self.write(path.name, json.dumps(record))
+            paths += [f"--{name}", path]
         return run_program(SCRIPT, "--head", head, "--owner", "session-b", "--scope", SCOPE, *paths)
 
     def test_a_clear_landing_exits_0(self) -> None:
@@ -125,6 +129,14 @@ class TestCommand(FolderTest):
         done = self.run_check(landing(), head="main")
         reason = "head must be a full 40-character commit id, got 'main'"
         self.assertEqual(done, (1, f"REFUSED: {reason}\n", ""))
+
+    def test_a_record_that_is_not_there_is_named(self) -> None:
+        done = self.run_check({**landing(), "approval": {}, "lock": {}})
+        lines = [
+            f"REFUSED: {name} record is missing, empty or broken: {self.root}/{name}.json\n"
+            for name in ("approval", "lock")
+        ]
+        self.assertEqual(done, (1, "".join(lines), ""))
 
     def test_a_record_that_cannot_be_read_counts_as_empty(self) -> None:
         for content in (b"{", b'{"commit": "caf\xe9"}', b"[]", b"[" * 100_000):

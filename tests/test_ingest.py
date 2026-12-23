@@ -8,6 +8,7 @@ import os
 import sqlite3
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from helpers import ROOT, Done, FolderTest, ingest, run_program, skill_text
@@ -100,6 +101,20 @@ class TestRun(InboxTest):
         os.utime(self.inbox / "1.csv", (an_hour_ago, an_hour_ago))
         self.assertEqual(self.ingest(settle_seconds=60), {"new": 1, "rows": 2})
 
+    def test_a_file_that_changes_while_it_is_read_is_held(self) -> None:
+        self.drop("1.csv")
+        an_hour_ago = time.time() - 3600
+        os.utime(self.inbox / "1.csv", (an_hour_ago, an_hour_ago))
+        read = Path.read_bytes
+
+        def read_and_change(path: Path) -> bytes:
+            data = read(path)
+            os.utime(path)
+            return data
+
+        with mock.patch.object(Path, "read_bytes", read_and_change):
+            self.assertEqual(self.ingest(settle_seconds=60), {"held": 1})
+
     def test_by_default_no_file_counts_as_still_being_written(self) -> None:
         self.drop("1.csv")
         in_an_hour = time.time() + 3600
@@ -140,12 +155,13 @@ class TestCheckShape(unittest.TestCase):
         )
 
     def test_a_wrong_shape_is_refused_with_its_reason(self) -> None:
+        """The reason never holds what is in the file, which can be account data."""
         header = "date,reference,amount"
         for text, reason in (
             (b"", "empty file"),
             (b"\n,,\n", "empty file"),
             (header.encode(), "header only, no rows"),
-            (b"date,ref,amount\na,b,c\n", f"header is date,ref,amount; expected {header}"),
+            (b"date,ref,amount\na,b,c\n", f"the first line is not the header {header}"),
             (f"{header}\n\na,b,c\na,b\n".encode(), "line 4 has 2 columns; expected 3"),
             (f"{header}\nCaf\xe9,b,c\n".encode("latin-1"), "not UTF-8 text"),
             (f'{header}\na,"b,c\n'.encode(), "malformed CSV: unexpected end of data"),
@@ -201,6 +217,12 @@ class TestCommand(InboxTest):
         for option in ("--any-order", "--dry-run"):
             message = f"error: {self.db}: file is not a database\n"
             self.assertEqual(self.command(option), (2, "", message))
+
+    def test_a_dry_run_cannot_write_to_the_ledger(self) -> None:
+        self.ingest()
+        reader = ingest.open_ledger(self.db, dry_run=True)
+        with contextlib.closing(reader), self.assertRaisesRegex(sqlite3.Error, "readonly"):
+            reader.execute("DELETE FROM ingested_files")
 
     def test_a_dry_run_does_not_guess_when_the_ledger_is_locked(self) -> None:
         self.drop("1.csv")

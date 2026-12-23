@@ -1,6 +1,6 @@
 ---
 name: drop-folder-ingestion
-description: "Use when a job ingests files that people or systems drop into a folder, bucket, or inbox (bank exports, vendor reports, CSV feeds): read each file once by checksum, in a fixed order, hold any file with the wrong shape, and offer a count-only dry run."
+description: "Use when a job ingests files that people or systems drop into a folder, bucket, or inbox (bank exports, vendor reports, CSV feeds): read each file once by checksum, in a fixed order, hold any file with the wrong shape, and offer a dry run that writes nothing."
 ---
 
 # Drop-Folder Ingestion
@@ -24,7 +24,7 @@ Identify each file by its bytes, check the file shape before loading any row, an
 4. **Check the shape first.** Verify the header names, column count, encoding, and presence of at least one data row before loading the first row.
 5. **Hold the whole file.** Hold any file with the wrong shape alongside a reason, with no partial loads. When order matters, make later files wait until the held file clears.
 6. **One file, one transaction.** Write the ledger row and the data rows in one transaction so they land together or not at all.
-7. **Never move or delete the original.** Keep the folder as people left it and let the ledger record what happened. Provide a dry run that prints counts only and writes nothing.
+7. **Never move or delete the original.** Keep the folder as people left it and let the ledger record what happened. Provide a dry run that writes nothing. Print counts, and the name and reason of each file kept back, but never what is in a file: a log is no place for account data.
 
 ## Step-by-step protocol
 
@@ -73,7 +73,7 @@ A team receives a daily bank export in an `inbox` folder. On Wednesday, the fold
 
 ```text
 LOADED: 0 new file(s) with 0 row(s), 1 seen, 1 held, 1 waiting
-  held: 2026-03-03.csv: header is date,ref,amount; expected date,reference,amount
+  held: 2026-03-03.csv: the first line is not the header date,reference,amount
   waiting: 2026-03-04.csv: an earlier file is held
 ```
 

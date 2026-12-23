@@ -29,6 +29,7 @@ from pathlib import Path
 
 FULL_SHA = re.compile(r"[0-9a-f]{40}")
 MAX_APPROVAL_AGE = dt.timedelta(hours=24)
+RECORDS = ("approval", "review", "tests", "lock")
 
 Record = Mapping[str, object]
 
@@ -127,7 +128,7 @@ def _time(record: Record, key: str) -> dt.datetime | None:
 
 
 def load_record(path: Path) -> Record:
-    """Read one record. A file that is missing or broken reads as empty, and an empty one fails."""
+    """Read one record. A file that is missing or broken reads as empty."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
@@ -145,7 +146,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--scope", required=True, help="Expected approval scope matching approval.json."
     )
-    for name in ("approval", "review", "tests", "lock"):
+    for name in RECORDS:
         parser.add_argument(f"--{name}", type=Path, required=True)
     return parser
 
@@ -153,13 +154,20 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     """Check one landing, print the reasons against it and return the exit code."""
     args = build_parser().parse_args(argv)
-    problems = check(
+    paths = {name: getattr(args, name) for name in RECORDS}
+    records = {name: load_record(path) for name, path in paths.items()}
+    unread = [
+        f"{name} record is missing, empty or broken: {paths[name]}"
+        for name, record in records.items()
+        if not record
+    ]
+    problems = unread or check(
         args.head,
         args.owner,
-        approval=load_record(args.approval),
-        review=load_record(args.review),
-        tests=load_record(args.tests),
-        lock=load_record(args.lock),
+        approval=records["approval"],
+        review=records["review"],
+        tests=records["tests"],
+        lock=records["lock"],
         expected_scope=args.scope,
     )
     for problem in problems:
